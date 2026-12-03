@@ -290,9 +290,11 @@ class DeploymentController @Inject() (
   def deployFilename(filename: Filename) = authorizedWrite.async { implicit request =>
     val username = request.retrieval
 
-    withGithubContentFromCache(filename) { githubContent =>
-      deployGithubContent(Username.fromRetrieval(username), filename, githubContent)
-    }.fold(error => BadRequest(error), identity)
+    cachingService.syncSnapshot().flatMap { _ =>
+      withGithubContentFromCache(filename) { githubContent =>
+        deployGithubContent(Username.fromRetrieval(username), filename, githubContent)
+      }.fold(error => BadRequest(error), identity)
+    }
   }
 
   private def getTemplateVersion(json: CJson): Either[String, Int] =
@@ -564,28 +566,37 @@ class DeploymentController @Inject() (
       }
 
   def refreshCache(redirectUrl: RedirectUrl) = authorizedRead.async { request =>
-    cachingService.refreshCache
+    cachingService.refreshCache()
     Redirect(redirectUrl.get(OnlyRelative).url).pure[Future]
   }
 
-  def deploymentHome = authorizedRead.async { implicit request =>
-    Ok(deployment_home(authorization, cachingService.cacheStatus))
-      .pure[Future]
-  }
-
-  private def withLastCommit(f: LastCommitCheck => EitherT[Future, String, Result]): Future[Result] = {
-    val resultE: EitherT[Future, String, Result] = cachingService.cacheStatus match {
-      case r @ CacheStatus.Refreshed(cacheCommit) =>
-        githubService.lastCommit
-          .mapK(ioToFuture)
-          .flatMap { lastCommit =>
-            f(LastCommitCheck(r, lastCommit))
-          }
-
-      case _ => EitherT.leftT("Cache of Github templates needs refreshing")
+  def resetCache(redirectUrl: RedirectUrl) = authorizedWrite.async { _ =>
+    cachingService.resetCache().map {
+      case CachingService.ResetResult.Cleared | CachingService.ResetResult.Failed =>
+        Redirect(redirectUrl.get(OnlyRelative).url)
+      case CachingService.ResetResult.Busy =>
+        Conflict("Wait for the current template cache operation to finish before resetting the cache.")
     }
-    resultE.fold(error => BadRequest(error), identity)
   }
+
+  def deploymentHome = authorizedRead.async { implicit request =>
+    cachingService.syncSnapshot().map(_ => Ok(deployment_home(authorization, cachingService.cacheStatus)))
+  }
+
+  private def withLastCommit(f: LastCommitCheck => EitherT[Future, String, Result]): Future[Result] =
+    cachingService.syncSnapshot().flatMap { _ =>
+      val resultE: EitherT[Future, String, Result] = cachingService.refreshedStatus match {
+        case Some(cacheStatus) =>
+          githubService.lastCommit
+            .mapK(ioToFuture)
+            .flatMap { lastCommit =>
+              f(LastCommitCheck(cacheStatus, lastCommit))
+            }
+
+        case None => EitherT.leftT("Cache of Github templates needs refreshing")
+      }
+      resultE.fold(error => BadRequest(error), identity)
+    }
 
   def deployments =
     authorizedRead.async { implicit request =>

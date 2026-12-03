@@ -20,6 +20,18 @@ http://localhost/eeitt-admin-frontend
 |----------------------|--------------------|--------|
 | eeitt-admin-frontend | *                  | *      |
 
+### Refreshing deployment templates
+
+**Refresh Cache** uses the last complete snapshot from the admin app's MongoDB
+when the cache is not already in memory. It checks `main` using the saved ETag
+and downloads only files with a new path or blob SHA. A failed refresh leaves
+the last complete snapshot available.
+
+Use **Reset cache** for recovery if a normal refresh does not help. Reset
+clears the shared snapshot without contacting GitHub. Click **Refresh Cache**
+afterwards to download all templates again. Neither action deploys or deletes
+any live forms.
+
 ### License
 
 This code is open source software licensed under the [Apache 2.0 License]("http://www.apache.org/licenses/LICENSE-2.0.html")

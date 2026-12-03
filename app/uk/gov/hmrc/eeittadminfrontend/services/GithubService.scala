@@ -17,7 +17,7 @@
 package uk.gov.hmrc.eeittadminfrontend.services
 
 import cats.syntax.either._
-import cats.data.{ EitherT, NonEmptyList }
+import cats.data.EitherT
 import cats.effect.IO
 import github4s.domain.{ Commit, Content, RefCommit }
 import io.circe.DecodingFailure
@@ -28,17 +28,21 @@ import org.slf4j.{ Logger, LoggerFactory }
 import uk.gov.hmrc.eeittadminfrontend.connectors.GithubConnector
 import uk.gov.hmrc.eeittadminfrontend.deployment.{ BlobSha, CommitSha, ContentValue, Filename, GithubPath }
 import uk.gov.hmrc.eeittadminfrontend.models.FormTemplateId
+import uk.gov.hmrc.eeittadminfrontend.models.github.BranchHead
 
 class GithubService @Inject() (githubConnector: GithubConnector) {
 
   private val logger: Logger = LoggerFactory.getLogger(getClass)
 
-  def listTemplates: EitherT[IO, String, NonEmptyList[Content]] = EitherT(githubConnector.listTemplates())
+  def listTemplates(commit: CommitSha): EitherT[IO, String, List[Content]] =
+    EitherT(githubConnector.listTemplates(commit))
 
   def lastCommit: EitherT[IO, String, Commit] = EitherT(githubConnector.lastCommit)
 
-  def getCommitByPath(githubPath: GithubPath): EitherT[IO, String, Commit] = EitherT(
-    githubConnector.getCommitByPath(githubPath)
+  def branchHead(etag: Option[String]): EitherT[IO, String, BranchHead] = EitherT(githubConnector.branchHead(etag))
+
+  def getCommitByPath(githubPath: GithubPath, commit: CommitSha): EitherT[IO, String, Commit] = EitherT(
+    githubConnector.getCommitByPath(githubPath, commit)
   )
 
   def getCommit(commitSha: CommitSha): EitherT[IO, String, RefCommit] = EitherT(githubConnector.getCommit(commitSha))
