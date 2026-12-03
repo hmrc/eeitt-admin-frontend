@@ -22,8 +22,8 @@ import cats.effect.IO
 import github4s.domain.{ Commit, Content, RefCommit }
 import io.circe.DecodingFailure
 
+import java.nio.charset.StandardCharsets.UTF_8
 import javax.inject.Inject
-import org.apache.commons.codec.binary.Base64
 import org.slf4j.{ Logger, LoggerFactory }
 import uk.gov.hmrc.eeittadminfrontend.connectors.GithubConnector
 import uk.gov.hmrc.eeittadminfrontend.deployment.{ BlobSha, CommitSha, ContentValue, Filename, GithubPath }
@@ -71,15 +71,13 @@ class GithubService @Inject() (githubConnector: GithubConnector) {
     }
 
   def getBlob(filename: Filename, sha: BlobSha): EitherT[IO, String, ContentValue] =
-    EitherT(githubConnector.getBlob(sha)).flatMap { blobContent =>
-      blobContent.content.fold(EitherT.leftT[IO, ContentValue](s"No blob content available for sha: $sha")) { content =>
-        val rawJson = new String(Base64.decodeBase64(content), "UTF-8")
-        val json: Either[String, ContentValue] = if (filename.isJson) {
-          io.circe.parser.parse(rawJson).map(ContentValue.JsonContent).leftMap(_.message)
-        } else {
-          ContentValue.TextContent(rawJson).asRight
-        }
-        EitherT.fromEither(json)
-      }
+    EitherT(githubConnector.getBlob(sha)).subflatMap { bytes =>
+      val content = new String(bytes, UTF_8)
+      if (filename.isJson)
+        io.circe.parser
+          .parse(content)
+          .map(ContentValue.JsonContent)
+          .leftMap(error => s"Invalid JSON in ${filename.value} at ${sha.value}: ${error.message}")
+      else Right(ContentValue.TextContent(content))
     }
 }

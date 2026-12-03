@@ -20,17 +20,22 @@ import cats.data.EitherT
 import cats.effect.{ Blocker, ContextShift, IO }
 import github4s.{ GHError, Github }
 import github4s.Decoders._
-import github4s.domain.{ BlobContent, Commit, Content, Pagination, RefCommit }
+import github4s.domain.{ Commit, Content, Pagination, RefCommit }
 
+import java.io.IOException
+import java.nio.charset.StandardCharsets.US_ASCII
+import java.security.MessageDigest
 import java.util.concurrent.Executors
 import javax.inject.Inject
-import org.http4s.{ Header, Request, Uri }
+import org.apache.commons.codec.binary.Hex
+import org.http4s.{ EntityDecoder, Header, Request, Uri }
 import org.http4s.circe.CirceEntityDecoder._
-import org.http4s.client.{ Client, JavaNetClientBuilder }
+import org.http4s.client.{ Client, JavaNetClientBuilder, UnexpectedStatus }
 import org.slf4j.{ Logger, LoggerFactory }
 import uk.gov.hmrc.eeittadminfrontend.deployment.GithubPath.asPath
 
 import scala.concurrent.ExecutionContext
+import scala.concurrent.duration._
 import uk.gov.hmrc.eeittadminfrontend.deployment.{ BlobSha, CommitSha, GithubPath }
 import uk.gov.hmrc.eeittadminfrontend.models.github.{ Authorization, BranchHead }
 import uk.gov.hmrc.eeittadminfrontend.proxy.ProxyProvider
@@ -144,13 +149,62 @@ class GithubConnector @Inject() (authorization: Authorization, proxyProvider: Pr
       .filter(entry => entry.`type` == "file" && githubExtensions.exists(entry.name.endsWith))).value
   }
 
-  def getBlob(sha: BlobSha): IO[Either[String, BlobContent]] =
-    gh.gitData.getBlob(repoOwner, repoName, sha.value).map { response =>
-      response.result match {
-        case Right(r) => Right(r)
-        case Left(e)  => logError(s"Cannot download blob $sha: ${e.getMessage}", e)
+  def getBlob(sha: BlobSha): IO[Either[String, Array[Byte]]] = {
+    val uri = Uri(
+      scheme = Some(Uri.Scheme.https),
+      authority = Some(Uri.Authority(host = Uri.RegName("api.github.com"))),
+      path = s"repos/$repoOwner/$repoName/git/blobs/${sha.value}"
+    )
+    val request = Request[IO](uri = uri).putHeaders(
+      Header("Authorization", s"Bearer ${authorization.accessToken}"),
+      Header("Accept", "application/vnd.github.raw+json")
+    )
+
+    def requestBlob(retry: Boolean): IO[Either[String, Array[Byte]]] = {
+      def failed(reason: String, retryable: Boolean): IO[Either[String, Array[Byte]]] = {
+        val error = s"Cannot download blob ${sha.value}: $reason"
+        if (retry && retryable)
+          IO(logger.warn(s"$error; retrying once")) *> IO.timer(ec).sleep(250.millis) *> IO.defer(requestBlob(false))
+        else IO(logError(error))
+      }
+
+      val response = httpClient.run(request).use { response =>
+        if (response.status.isSuccess)
+          response.as[Array[Byte]](IO.ioConcurrentEffect(cs), EntityDecoder.byteArrayDecoder[IO]).map { bytes =>
+            if (gitBlobSha(bytes) == sha.value) Right(bytes)
+            else {
+              val metadata = response.headers.toList
+                .collect {
+                  case header
+                      if Set("content-type", "content-encoding", "x-github-media-type")
+                        .exists(header.name.value.equalsIgnoreCase) =>
+                    s"${header.name.value}: ${header.value}"
+                }
+                .mkString(", ")
+              Left(s"response bytes did not match the requested Git blob hash (${bytes.length} bytes; $metadata)")
+            }
+          }
+        else IO.raiseError[Either[String, Array[Byte]]](UnexpectedStatus(response.status))
+      }
+      response.attempt.flatMap {
+        case Right(success @ Right(_)) => IO.pure(success)
+        case Right(Left(reason))       => failed(reason, retryable = true)
+        case Left(error: UnexpectedStatus) =>
+          failed(error.getMessage, Set(500, 502, 503, 504).contains(error.status.code))
+        case Left(error: IOException) => failed(error.getMessage, retryable = true)
+        case Left(error)              => IO.raiseError(error)
       }
     }
+
+    requestBlob(retry = true)
+  }
+
+  private def gitBlobSha(bytes: Array[Byte]): String = {
+    val digest = MessageDigest.getInstance("SHA-1")
+    digest.update(s"blob ${bytes.length}".getBytes(US_ASCII))
+    digest.update(0.toByte)
+    Hex.encodeHexString(digest.digest(bytes))
+  }
 
   private def logError[A](errorMessage: String, e: Throwable): Either[String, A] = {
     logger.error(errorMessage, e)

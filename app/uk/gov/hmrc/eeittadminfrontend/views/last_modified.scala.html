@@ -27,5 +27,6 @@
 <h3 class="govuk-heading-m">Commit information</h3>
 <p class="govuk-body">Last modified by
     <span class="govuk-!-font-weight-bold">@commit.author.name</span> on
-    <span class="govuk-!-font-weight-bold">@DateUtils.formatAsInstant(commit.author.date)</span> in commit @deployment_link_github_commit(authorization, githubContent.commitSha): @commit.message
+    <span class="govuk-!-font-weight-bold">@DateUtils.formatAsInstant(commit.author.date)</span> in commit @deployment_link_github_commit(authorization, githubContent.commitSha)
 </p>
+<p class="govuk-body deployment-commit-message">@commit.message</p>

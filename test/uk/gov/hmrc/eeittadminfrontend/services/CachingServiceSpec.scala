@@ -20,6 +20,7 @@ import cats.data.EitherT
 import cats.effect.{ ContextShift, IO }
 import github4s.domain.{ Commit, Content }
 import io.circe.Json
+import java.util.concurrent.atomic.AtomicInteger
 import org.mongodb.scala.bson.ObjectId
 import org.mockito.Mockito.{ never, times, verify, when }
 import org.scalatest.Assertion
@@ -55,11 +56,12 @@ class CachingServiceSpec extends AnyWordSpec with Matchers with Eventually with 
 
   private class Fixture {
     val github: GithubService = mock[GithubService]
+    @volatile var pointerFailure: Option[Exception] = None
     val repo: TemplateSnapshotRepo = new TemplateSnapshotRepo {
       private var head: Option[Pointer] = None
       private var saved: Map[ObjectId, TemplateSnapshot] = Map.empty
 
-      def pointer: Future[Option[Pointer]] = synchronized(Future.successful(head))
+      def pointer: Future[Option[Pointer]] = synchronized(pointerFailure.fold(Future.successful(head))(Future.failed))
       def read(id: ObjectId): Future[TemplateSnapshot] = synchronized(Future.successful(saved(id)))
       def publish(expected: Option[Pointer], snapshot: TemplateSnapshot): Future[ObjectId] = synchronized {
         require(head == expected)
@@ -95,7 +97,86 @@ class CachingServiceSpec extends AnyWordSpec with Matchers with Eventually with 
     }
   }
 
+  "Resolving a reviewed template for deployment" should {
+    "reject mismatched blob or commit and recheck the shared snapshot published or reset by another instance" in {
+      val fixture = new Fixture
+      import fixture._
+      val name = Filename("form.json")
+      val firstCommit = CommitSha(first.sha)
+      val secondCommit = CommitSha(second.sha)
+      head(None, first, firstTag)
+      listing(first, file(name.value, "a"))
+      blob(name.value, "a", "form")
+      cache.refreshCache()
+      await(first)
+
+      cache.reviewedContent(name, firstCommit, BlobSha("a")).futureValue.map(_.blobSha) shouldBe Right(BlobSha("a"))
+      cache.reviewedContent(name, firstCommit, BlobSha("b")).futureValue.isLeft shouldBe true
+
+      val otherInstance = new CachingService(github, repo)
+      head(firstTag, second, secondTag)
+      listing(second, file(name.value, "a"))
+      otherInstance.refreshCache()
+      eventually {
+        otherInstance.cacheStatus shouldBe CacheStatus.Refreshed(second)
+      }
+
+      cache.reviewedContent(name, firstCommit, BlobSha("a")).futureValue.isLeft shouldBe true
+      cache.reviewedContent(name, secondCommit, BlobSha("a")).futureValue.isRight shouldBe true
+      otherInstance.resetCache().futureValue shouldBe CachingService.ResetResult.Cleared
+      cache.reviewedContent(name, secondCommit, BlobSha("a")).futureValue.isLeft shouldBe true
+    }
+
+    "refuse to resolve a write from memory if MongoDB is unavailable" in {
+      val fixture = new Fixture
+      import fixture._
+      val name = Filename("form.json")
+      head(None, first, firstTag)
+      listing(first, file(name.value, "a"))
+      blob(name.value, "a", "form")
+      cache.refreshCache()
+      await(first)
+
+      pointerFailure = Some(new java.io.IOException("MongoDB unavailable"))
+      cache.githubContent(name).isDefined shouldBe true
+      cache.reviewedContent(name, CommitSha(first.sha), BlobSha("a")).futureValue shouldBe
+        Left("Could not verify the template cache. Refresh the cache and review this template again.")
+    }
+  }
+
   "Refreshing the GitHub template cache" should {
+    "limit in-flight blob downloads and advance progress as a download completes" in {
+      val fixture = new Fixture
+      import fixture._
+      val started = new AtomicInteger(0)
+      val pending = Vector.fill(6)(Promise[Unit]())
+      head(None, first, firstTag)
+      listing(first, pending.indices.map(i => file(s"form-$i.json", s"blob-$i")): _*)
+      pending.indices.foreach { i =>
+        val _ = when(github.retrieveFormTemplate(Filename(s"form-$i.json"), BlobSha(s"blob-$i"), root))
+          .thenReturn(
+            EitherT.right[String](
+              IO(started.incrementAndGet()).flatMap(index =>
+                IO.fromFuture(IO(pending(index - 1).future)).as(payload(s"form-$i"))
+              )
+            )
+          )
+      }
+
+      cache.refreshCache()
+      eventually {
+        started.get() shouldBe 5
+        cache.cacheStatus shouldBe CacheStatus.RefreshInProgress(0, Some(6))
+      }
+      pending.head.success(())
+      eventually {
+        started.get() shouldBe 6
+        cache.cacheStatus shouldBe CacheStatus.RefreshInProgress(1, Some(6))
+      }
+      pending.tail.foreach(_.success(()))
+      await(first)
+    }
+
     "skip listings and blobs on 304 and reuse content by path and SHA when HEAD moves" in {
       val fixture = new Fixture
       import fixture._
@@ -168,6 +249,7 @@ class CachingServiceSpec extends AnyWordSpec with Matchers with Eventually with 
       val fixture = new Fixture
       import fixture._
       head(None, second, secondTag)
+      head(secondTag, third, None)
       listing(second, file("form.json", "b"))
       val pending = Promise[Either[String, (FormTemplateId, ContentValue)]]()
       val _ = when(github.retrieveFormTemplate(Filename("form.json"), BlobSha("b"), root))
@@ -176,9 +258,9 @@ class CachingServiceSpec extends AnyWordSpec with Matchers with Eventually with 
       eventually {
         cache.cacheStatus shouldBe CacheStatus.RefreshInProgress(0, Some(1))
       }
-      head(secondTag, third, None)
       pending.success(Right(payload("form")))
       await(second)
+      verify(github, never()).branchHead(secondTag)
       verify(github).listTemplates(CommitSha(second.sha))
       verify(github).getCommitByPath(root, CommitSha(second.sha))
 

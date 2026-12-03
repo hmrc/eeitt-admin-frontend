@@ -33,7 +33,7 @@ import uk.gov.hmrc.eeittadminfrontend.deployment._
 import uk.gov.hmrc.eeittadminfrontend.diff.{ DiffConfig, DiffMaker }
 import uk.gov.hmrc.eeittadminfrontend.history.DateFilter.{ DateOnly, DateTime }
 import uk.gov.hmrc.eeittadminfrontend.history.{ DateFilter, HistoryFilter }
-import uk.gov.hmrc.eeittadminfrontend.models.github.{ Authorization, LastCommitCheck, PrettyPrintJson }
+import uk.gov.hmrc.eeittadminfrontend.models.github.{ Authorization, LastCommitCheck, PrettyPrintJson, TemplateSnapshot }
 import uk.gov.hmrc.eeittadminfrontend.models.{ CircePlayHelpers, FormTemplateId, Username }
 import uk.gov.hmrc.eeittadminfrontend.services._
 import uk.gov.hmrc.eeittadminfrontend.utils.DateUtils
@@ -171,10 +171,12 @@ class DeploymentController @Inject() (
       .fold(error => BadRequest(error), identity)
   }
 
-  def cutNewVersion(formTemplateId: FormTemplateId, filename: Filename) =
+  def cutNewVersion(formTemplateId: FormTemplateId, filename: Filename, commit: CommitSha, sha: BlobSha) =
     authorizedWrite.async { implicit request =>
-      withLastCommit { lastCommitCheck =>
-        withGithubContentFromCache(filename) { githubContent =>
+      withReviewedContent(filename, commit, sha) { githubContent =>
+        if (githubContent.path != GithubPath.RootPath || githubContent.formTemplateId != formTemplateId)
+          EitherT.leftT("The reviewed template does not match the requested form.")
+        else {
           val githubJson: CJson = githubContent.content.jsonContent
           for {
             mongoContent <- EitherT(gformService.getFormTemplate(formTemplateId))
@@ -285,15 +287,9 @@ class DeploymentController @Inject() (
   private def logDeploymentStatus(username: Username, filename: Filename, message: String): Unit =
     logger.info(s"$username deployment of filename ${filename.value} " + message)
 
-  def deployFilenameGet(filename: Filename) = deployFilename(filename)
-
-  def deployFilename(filename: Filename) = authorizedWrite.async { implicit request =>
-    val username = request.retrieval
-
-    cachingService.syncSnapshot().flatMap { _ =>
-      withGithubContentFromCache(filename) { githubContent =>
-        deployGithubContent(Username.fromRetrieval(username), filename, githubContent)
-      }.fold(error => BadRequest(error), identity)
+  def deployFilename(filename: Filename, commit: CommitSha, sha: BlobSha) = authorizedWrite.async { implicit request =>
+    withReviewedContent(filename, commit, sha) { githubContent =>
+      deployGithubContent(Username.fromRetrieval(request.retrieval), filename, githubContent)
     }
   }
 
@@ -356,8 +352,9 @@ class DeploymentController @Inject() (
     filename: Filename
   ) =
     authorizedWrite.async { implicit request =>
-      withLastCommit { lastCommitCheck =>
-        withGithubContentFromCache(filename) { githubContent =>
+      withLastCommit { (lastCommitCheck, snapshot) =>
+        withGithubContentFromSnapshot(snapshot, filename) { githubContent =>
+          val reviewedCommit = CommitSha(snapshot.commit.sha)
           val mongoContent = githubContent.path match {
             case GithubPath.RootPath             => gformService.getFormTemplate(formTemplateId)
             case GithubPath.HandlebarsPath       => gformService.getRawHandlebarsTemplate(formTemplateId)
@@ -383,7 +380,7 @@ class DeploymentController @Inject() (
             ),
             EitherT(
               gformService
-                .retrieveContentsForHandlebars(formTemplateId, cachingService.githubContents, githubContent.path)
+                .retrieveContentsForHandlebars(formTemplateId, snapshot.contents.toList, githubContent.path)
             )
           ).parMapN {
             case (
@@ -402,12 +399,12 @@ class DeploymentController @Inject() (
                   case (Some(mongoVersion), Some(githubVersion)) if mongoVersion === githubVersion =>
                     Left(
                       uk.gov.hmrc.eeittadminfrontend.controllers.routes.DeploymentController
-                        .confirmNoVersionChange(formTemplateId, filename)
+                        .confirmNoVersionChange(formTemplateId, filename, reviewedCommit, githubContent.blobSha)
                     )
                   case (Some(mongoVersion), Some(githubVersion)) if mongoVersion + 1 === githubVersion =>
                     Left(
                       uk.gov.hmrc.eeittadminfrontend.controllers.routes.DeploymentController
-                        .confirmAllowOldVersionJourney(formTemplateId, filename)
+                        .confirmAllowOldVersionJourney(formTemplateId, filename, reviewedCommit, githubContent.blobSha)
                     )
                   case (Some(mongoVersion), githubVersion) =>
                     val githubVersionDescription =
@@ -420,7 +417,7 @@ class DeploymentController @Inject() (
                     Right("Mongo template needs to have a version")
                 }
               } else {
-                Left(uk.gov.hmrc.eeittadminfrontend.controllers.routes.DeploymentController.deployFilename(filename))
+                Left(routes.DeploymentController.deployFilename(filename, reviewedCommit, githubContent.blobSha))
               }
 
               val validationWarning: Option[String] = validationResult.swap.toOption
@@ -437,6 +434,7 @@ class DeploymentController @Inject() (
                   commit,
                   githubContent,
                   filename,
+                  reviewedCommit,
                   inSync,
                   deploymentRecords.headOption,
                   lastCommitCheck,
@@ -453,14 +451,19 @@ class DeploymentController @Inject() (
       }
     }
 
-  def confirmNoVersionChange(formTemplateId: FormTemplateId, filename: Filename) =
+  def confirmNoVersionChange(formTemplateId: FormTemplateId, filename: Filename, commit: CommitSha, sha: BlobSha) =
     authorizedWrite.async { implicit request =>
-      Ok(deployment_confirm_no_version_change(formTemplateId, filename)).pure[Future]
+      Ok(deployment_confirm_no_version_change(formTemplateId, filename, commit, sha)).pure[Future]
     }
 
-  def confirmAllowOldVersionJourney(formTemplateId: FormTemplateId, filename: Filename) =
+  def confirmAllowOldVersionJourney(
+    formTemplateId: FormTemplateId,
+    filename: Filename,
+    commit: CommitSha,
+    sha: BlobSha
+  ) =
     authorizedWrite.async { implicit request =>
-      Ok(deployment_confirm_allow_old_version_journey(formTemplateId, filename)).pure[Future]
+      Ok(deployment_confirm_allow_old_version_journey(formTemplateId, filename, commit, sha)).pure[Future]
     }
 
   def delete(formTemplateId: FormTemplateId) =
@@ -531,8 +534,8 @@ class DeploymentController @Inject() (
     sha: BlobSha
   ) =
     authorizedWrite.async { implicit request =>
-      withLastCommit { lastCommitCheck =>
-        withGithubContentFromCache(filename) { githubContent =>
+      withLastCommit { (lastCommitCheck, snapshot) =>
+        withGithubContentFromSnapshot(snapshot, filename) { githubContent =>
           (
             githubService.getCommit(githubContent.commitSha).mapK(ioToFuture),
             EitherT.liftF[Future, String, Either[String, Unit]](
@@ -546,6 +549,7 @@ class DeploymentController @Inject() (
                 commit,
                 githubContent,
                 filename,
+                CommitSha(snapshot.commit.sha),
                 lastCommitCheck,
                 authorization,
                 validationWarning
@@ -556,14 +560,23 @@ class DeploymentController @Inject() (
       }
     }
 
-  private def withGithubContentFromCache(
+  private def withGithubContentFromSnapshot(
+    snapshot: TemplateSnapshot,
     filename: Filename
   )(f: GithubContent => EitherT[Future, String, Result]): EitherT[Future, String, Result] =
-    cachingService
-      .githubContent(filename)
+    snapshot.contents
+      .get(filename)
       .fold(EitherT.leftT[Future, Result](s"No ${filename.value} found in the cache")) { githubContent =>
         f(githubContent)
       }
+
+  private def withReviewedContent(filename: Filename, commit: CommitSha, sha: BlobSha)(
+    f: GithubContent => EitherT[Future, String, Result]
+  ): Future[Result] =
+    cachingService.reviewedContent(filename, commit, sha).flatMap {
+      case Right(content) => f(content).fold(error => BadRequest(error), identity)
+      case Left(error)    => Future.successful(Conflict(error))
+    }
 
   def refreshCache(redirectUrl: RedirectUrl) = authorizedRead.async { request =>
     cachingService.refreshCache()
@@ -575,7 +588,7 @@ class DeploymentController @Inject() (
       case CachingService.ResetResult.Cleared | CachingService.ResetResult.Failed =>
         Redirect(redirectUrl.get(OnlyRelative).url)
       case CachingService.ResetResult.Busy =>
-        Conflict("Wait for the current template cache operation to finish before resetting the cache.")
+        Conflict("Wait for the current template cache operation to finish before clearing the cache.")
     }
   }
 
@@ -583,14 +596,16 @@ class DeploymentController @Inject() (
     cachingService.syncSnapshot().map(_ => Ok(deployment_home(authorization, cachingService.cacheStatus)))
   }
 
-  private def withLastCommit(f: LastCommitCheck => EitherT[Future, String, Result]): Future[Result] =
+  private def withLastCommit(
+    f: (LastCommitCheck, TemplateSnapshot) => EitherT[Future, String, Result]
+  ): Future[Result] =
     cachingService.syncSnapshot().flatMap { _ =>
-      val resultE: EitherT[Future, String, Result] = cachingService.refreshedStatus match {
-        case Some(cacheStatus) =>
+      val resultE: EitherT[Future, String, Result] = cachingService.readySnapshot match {
+        case Some(snapshot) =>
           githubService.lastCommit
             .mapK(ioToFuture)
             .flatMap { lastCommit =>
-              f(LastCommitCheck(cacheStatus, lastCommit))
+              f(LastCommitCheck(CacheStatus.Refreshed(snapshot.commit), lastCommit), snapshot)
             }
 
         case None => EitherT.leftT("Cache of Github templates needs refreshing")
@@ -601,7 +616,7 @@ class DeploymentController @Inject() (
   def deployments =
     authorizedRead.async { implicit request =>
       val username = request.retrieval.value
-      withLastCommit { lastCommitCheck =>
+      withLastCommit { (lastCommitCheck, snapshot) =>
         for {
           mongoTemplateIds <- EitherT(gformService.getAllGformsTemplates)
           mongoHandlebarsIds <- {
@@ -621,7 +636,7 @@ class DeploymentController @Inject() (
           mongoContentsForHandlebarsSchema <-
             mongoHandlebarsSchemaIds.parTraverse(id => EitherT(gformService.getHandlebarsSchema(id)))
           mongoTemplates = mongoContentsForTemplate ++ mongoContentsForHandlebars ++ mongoContentsForHandlebarsSchema
-          reconciliationLookup = toReconciliationLookup(mongoTemplates, cachingService.githubContents)
+          reconciliationLookup = toReconciliationLookup(mongoTemplates, snapshot.contents.toList)
         } yield Ok(
           deploymentsView(
             reconciliationLookup,

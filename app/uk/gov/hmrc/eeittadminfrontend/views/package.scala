@@ -46,7 +46,8 @@ package object views {
             content = Text(DateUtils.formatAsInstant(commit.date))
           ),
           TableRow(
-            content = Text(commit.message)
+            content = Text(commit.message),
+            classes = "deployment-commit-message"
           ),
           TableRow(
             content = HtmlContent(

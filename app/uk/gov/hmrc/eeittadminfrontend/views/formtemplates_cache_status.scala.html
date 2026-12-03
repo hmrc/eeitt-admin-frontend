@@ -46,12 +46,12 @@
     @formWithCSRF(action = uk.gov.hmrc.eeittadminfrontend.controllers.routes.DeploymentController.resetCache(RedirectUrl(redirectUrl))) {
         @govukWarningText(WarningText(
             iconFallbackText = Some("Warning"),
-            content = Text("Resetting clears the shared template cache. The next refresh will download all templates again. Already deployed forms are not affected.")
+            content = Text("This clears the shared template cache. The next refresh will download all templates again. Already deployed forms are not affected.")
         ))
         @govukButton(Button(
             preventDoubleClick = Some(true),
             classes = "govuk-button--warning",
-            content = Text("Reset cache")
+            content = Text("Clear Cache")
         ))
     }
  }
@@ -113,7 +113,7 @@
             val message = failed(previous, "Could not refresh the GitHub template cache. Try again. If the problem persists, contact support.")
             if(previous.isDefined) ready(message) else refreshCache(message)
         case CacheStatus.ResetFailed(previous) =>
-            val message = failed(previous, "Could not reset the GitHub template cache. Try again. If the problem persists, contact support.")
+            val message = failed(previous, "Could not clear the GitHub template cache. Try again. If the problem persists, contact support.")
             if(previous.isDefined) ready(message) else refreshCache(message)
         case CacheStatus.RefreshInProgress(progress, total) => inProgress(progress, total)
     }

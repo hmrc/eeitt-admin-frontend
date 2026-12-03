@@ -14,7 +14,7 @@
  * limitations under the License.
  *@
 
-@import uk.gov.hmrc.eeittadminfrontend.deployment.Filename
+@import uk.gov.hmrc.eeittadminfrontend.deployment.{BlobSha, CommitSha, Filename}
 
 @this(
   main_template: main_template,
@@ -25,7 +25,9 @@
 
 @(
   formTemplateId: FormTemplateId,
-  filename: Filename
+  filename: Filename,
+  commit: CommitSha,
+  sha: BlobSha
 )(implicit request : Request[_], messages: Messages)
 
 @info = {
@@ -36,7 +38,7 @@
 
 @main_template(title = "Deployment ", tab = "deployment") {
   <h3 class="govuk-heading-m">Update existing form without versioning?</h3>
-  @formWithCSRF(action = uk.gov.hmrc.eeittadminfrontend.controllers.routes.DeploymentController.deployFilename(filename), args = 'class -> "js-form") {
+  @formWithCSRF(action = uk.gov.hmrc.eeittadminfrontend.controllers.routes.DeploymentController.deployFilename(filename, commit, sha), args = 'class -> "js-form") {
     @govukInsetText(InsetText(content = HtmlContent(info)))
     <div class="govuk-button-group">
       @govukButton(Button(

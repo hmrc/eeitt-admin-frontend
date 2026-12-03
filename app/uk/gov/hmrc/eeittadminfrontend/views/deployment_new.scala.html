@@ -16,7 +16,7 @@
 
 @import github4s.domain.RefCommit
 @import uk.gov.hmrc.eeittadminfrontend.models.github.{Authorization, LastCommitCheck}
-@import uk.gov.hmrc.eeittadminfrontend.deployment.{Filename, GithubContent}
+@import uk.gov.hmrc.eeittadminfrontend.deployment.{CommitSha, Filename, GithubContent}
 @import uk.gov.hmrc.govukfrontend.views.html.components._
 
 @this(
@@ -31,6 +31,7 @@
   commit: RefCommit,
   githubContent: GithubContent,
   filename: Filename,
+  reviewedCommit: CommitSha,
   lastCommitCheck: LastCommitCheck,
   authorization: Authorization,
   validationWarning: Option[String]
@@ -48,11 +49,11 @@
 
     <ul class="govuk-list govuk-list--bullet">
         <li>
-            Show Github content of @deployment_link_github_commit_blob(authorization, githubContent.commitSha, filename, githubContent.path)
+            Show Github content of @deployment_link_github_commit_blob(authorization, reviewedCommit, filename, githubContent.path)
         </li>
     </ul>
 
-    @formWithCSRF(action = uk.gov.hmrc.eeittadminfrontend.controllers.routes.DeploymentController.deployFilename(filename), args = 'class -> "js-form") {
+    @formWithCSRF(action = uk.gov.hmrc.eeittadminfrontend.controllers.routes.DeploymentController.deployFilename(filename, reviewedCommit, githubContent.blobSha), args = 'class -> "js-form") {
         @govukButton(Button(
             preventDoubleClick = Some(true),
             content = Text("Deploy")

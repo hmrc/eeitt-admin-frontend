@@ -18,6 +18,7 @@ package uk.gov.hmrc.eeittadminfrontend.services
 
 import cats.data.EitherT
 import cats.effect.{ ContextShift, IO }
+import cats.effect.concurrent.Semaphore
 import cats.syntax.all._
 import github4s.domain.{ Commit, Content }
 import java.util.concurrent.atomic.{ AtomicInteger }
@@ -68,6 +69,7 @@ class CachingService @Inject() (githubService: GithubService, repo: TemplateSnap
 
   private val logger: Logger = LoggerFactory.getLogger(getClass)
   private implicit val contextShift: ContextShift[IO] = IO.contextShift(ec)
+  private val maxConcurrentBlobDownloads = 5L
   @volatile private var state = State(None, None, failed = false)
 
   def githubContents: List[(Filename, GithubContent)] = state.snapshot.fold(List.empty[(Filename, GithubContent)])(
@@ -77,10 +79,30 @@ class CachingService @Inject() (githubService: GithubService, repo: TemplateSnap
   def githubContent(filename: Filename): Option[GithubContent] =
     state.snapshot.flatMap(_.snapshot.contents.get(filename))
 
-  def refreshedStatus: Option[CacheStatus.Refreshed] = state match {
-    case State(Some(snapshot), None, _, _) => Some(snapshot.status)
-    case _                                 => None
+  def readySnapshot: Option[TemplateSnapshot] = state match {
+    case State(Some(cached), None, _, _) => Some(cached.snapshot)
+    case _                               => None
   }
+
+  def refreshedStatus: Option[CacheStatus.Refreshed] =
+    readySnapshot.map(snapshot => CacheStatus.Refreshed(snapshot.commit))
+
+  def reviewedContent(filename: Filename, commit: CommitSha, blob: BlobSha): Future[Either[String, GithubContent]] =
+    loadSnapshotFromStore(state.snapshot).transform {
+      case Success(cached) =>
+        val content = cached
+          .filter(_.snapshot.commit.sha == commit.value)
+          .flatMap(_.snapshot.contents.get(filename))
+          .filter(_.blobSha == blob)
+        if (content.isEmpty)
+          logger.warn(
+            s"Deployment blocked: ${filename.value} no longer matches reviewed commit ${commit.value} and blob ${blob.value}"
+          )
+        Success(content.toRight("The template cache has changed. Refresh the cache and review this template again."))
+      case Failure(error) =>
+        logger.error(s"Deployment blocked: could not verify the shared template cache for ${filename.value}", error)
+        Success(Left("Could not verify the template cache. Refresh the cache and review this template again."))
+    }
 
   def cacheStatus: CacheStatus = state match {
     case State(_, Some(progress), _, _) =>
@@ -101,32 +123,36 @@ class CachingService @Inject() (githubService: GithubService, repo: TemplateSnap
     if (entries.map(_.name).distinct.size != entries.size)
       EitherT.leftT("GitHub templates contain duplicate filenames; deployment requires unique filenames")
     else
-      EitherT.liftF(IO { state = state.copy(progress = Some(progress)) }).flatMap { _ =>
-        entries
-          .groupBy(entry => GithubPath(entry.path))
-          .toList
-          .parTraverse { case (path, files) =>
-            val contents = files.parTraverse { file =>
-              val filename = Filename(file.name)
-              val sha = BlobSha(file.sha)
-              val cached =
-                reusable.flatMap(_.contents.get(filename)).filter(entry => entry.blobSha == sha && entry.path == path)
-              val content = cached.fold(githubService.retrieveFormTemplate(filename, sha, path)) { entry =>
-                EitherT.rightT[IO, String]((entry.formTemplateId, entry.content))
+      EitherT
+        .liftF(IO { state = state.copy(progress = Some(progress)) } *> Semaphore[IO](maxConcurrentBlobDownloads))
+        .flatMap { downloads =>
+          entries
+            .groupBy(entry => GithubPath(entry.path))
+            .toList
+            .parTraverse { case (path, files) =>
+              val contents = files.parTraverse { file =>
+                val filename = Filename(file.name)
+                val sha = BlobSha(file.sha)
+                val cached =
+                  reusable.flatMap(_.contents.get(filename)).filter(entry => entry.blobSha == sha && entry.path == path)
+                val content = cached.fold(
+                  EitherT(downloads.withPermit(githubService.retrieveFormTemplate(filename, sha, path).value))
+                ) { entry =>
+                  EitherT.rightT[IO, String]((entry.formTemplateId, entry.content))
+                }
+                content.map { case (formTemplateId, value) =>
+                  val _ = progress.completed.incrementAndGet()
+                  (filename, sha, formTemplateId, value)
+                }
               }
-              content.map { case (formTemplateId, value) =>
-                val _ = progress.completed.incrementAndGet()
-                (filename, sha, formTemplateId, value)
+              (githubService.getCommitByPath(path, commitSha), contents).parMapN { case (commit, files) =>
+                files.map { case (filename, sha, formTemplateId, value) =>
+                  filename -> GithubContent(formTemplateId, value, sha, CommitSha(commit.sha), path)
+                }
               }
             }
-            (githubService.getCommitByPath(path, commitSha), contents).parMapN { case (commit, files) =>
-              files.map { case (filename, sha, formTemplateId, value) =>
-                filename -> GithubContent(formTemplateId, value, sha, CommitSha(commit.sha), path)
-              }
-            }
-          }
-          .map(results => TemplateSnapshot(branch.commit, branch.etag, results.flatten.toMap))
-      }
+            .map(results => TemplateSnapshot(branch.commit, branch.etag, results.flatten.toMap))
+        }
   }
 
   private def begin(): Boolean = synchronized {

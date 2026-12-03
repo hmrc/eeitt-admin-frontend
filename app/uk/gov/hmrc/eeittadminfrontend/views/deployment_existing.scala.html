@@ -16,7 +16,7 @@
 
 @import github4s.domain.RefCommit
 @import uk.gov.hmrc.eeittadminfrontend.models.github.{Authorization, LastCommitCheck}
-@import uk.gov.hmrc.eeittadminfrontend.deployment.{DeploymentRecord, Filename, GithubContent}
+@import uk.gov.hmrc.eeittadminfrontend.deployment.{CommitSha, DeploymentRecord, Filename, GithubContent}
 @import uk.gov.hmrc.govukfrontend.views.html.components._
 @import uk.gov.hmrc.eeittadminfrontend.deployment.ReconciliationLookup
 
@@ -35,6 +35,7 @@
   commit: RefCommit,
   githubContent: GithubContent,
   filename: Filename,
+  reviewedCommit: CommitSha,
   inSync: Boolean,
   maybeDeploymentRecord: Option[DeploymentRecord],
   lastCommitCheck: LastCommitCheck,
@@ -74,7 +75,7 @@
             Show Gform content of @downloadLink
         </li>
         <li>
-            Show Github content of @deployment_link_github_commit_blob(authorization, githubContent.commitSha, filename, githubContent.path)
+            Show Github content of @deployment_link_github_commit_blob(authorization, reviewedCommit, filename, githubContent.path)
         </li>
         <li>
             <a class="govuk-link" target="_blank" href="@uk.gov.hmrc.eeittadminfrontend.controllers.routes.DeploymentController.history1(formTemplateId)">Deployment History</a>
