@@ -252,6 +252,26 @@ class CachingServiceSpec extends FunSuite {
     verify(github, times(1)).getCommitByPath(root, CommitSha(second.sha))
   }
 
+  test("retain the last completed snapshot when two files target the same lowercase form ID") {
+    val fixture = new CacheFixture
+    import fixture._
+    head(None, first, firstTag)
+    listing(first, file("old.json", "a"))
+    blob("old.json", "a", "old")
+    cache.refreshCache()
+    await(first)
+    val previousPointer = result(repo.pointer)
+
+    head(firstTag, second, secondTag)
+    listing(second, file("first.json", "b"), file("second.json", "c"))
+    blob("first.json", "b", "TST123")
+    blob("second.json", "c", "tst123")
+    cache.refreshCache()
+
+    waitForStatus(cache, CacheStatus.Failed(Some(CacheStatus.Refreshed(first))))
+    assertEquals(result(repo.pointer), previousPointer)
+  }
+
   test("retain the last completed snapshot during a failed refresh and retry with its ETag") {
     val fixture = new CacheFixture
     import fixture._

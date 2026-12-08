@@ -174,7 +174,7 @@ class DeploymentController @Inject() (
   def cutNewVersion(formTemplateId: FormTemplateId, filename: Filename, commit: CommitSha, sha: BlobSha) =
     authorizedWrite.async { implicit request =>
       withReviewedContent(filename, commit, sha) { githubContent =>
-        if (githubContent.path != GithubPath.RootPath || githubContent.formTemplateId != formTemplateId)
+        if (githubContent.path != GithubPath.RootPath || githubContent.deploymentId != formTemplateId)
           EitherT.leftT("The reviewed template does not match the requested form.")
         else {
           val githubJson: CJson = githubContent.content.jsonContent
@@ -374,7 +374,7 @@ class DeploymentController @Inject() (
           (
             EitherT(mongoContent),
             githubService.getCommit(githubContent.commitSha).mapK(ioToFuture),
-            EitherT.right[String](deploymentService.find(formTemplateId)),
+            EitherT.right[String](deploymentService.find(githubContent.formTemplateId)),
             EitherT.liftF[Future, String, Either[String, Unit]](
               formTemplateValidator.validate(githubContent.content.jsonContent)
             ),
@@ -604,11 +604,15 @@ class DeploymentController @Inject() (
   ): Future[Result] =
     cachingService.readySnapshot.transformWith {
       case scala.util.Success(Some(snapshot)) =>
-        val result = githubService.lastCommit
-          .mapK(ioToFuture)
-          .flatMap { lastCommit =>
-            f(LastCommitCheck(CacheStatus.Refreshed(snapshot.commit), lastCommit), snapshot)
+        val result =
+          EitherT.fromEither[Future](snapshot.deploymentConflict.toLeft(())).flatMap { _ =>
+            githubService.lastCommit
+              .mapK(ioToFuture)
+              .flatMap { lastCommit =>
+                f(LastCommitCheck(CacheStatus.Refreshed(snapshot.commit), lastCommit), snapshot)
+              }
           }
+
         result.fold(error => BadRequest(error), identity)
       case scala.util.Success(None) =>
         Future.successful(BadRequest("Cache of Github templates needs refreshing"))
@@ -672,11 +676,10 @@ class DeploymentController @Inject() (
     val n: List[Reconciliation.New] = reconciliations.collect { case r: Reconciliation.New => r }
     val e: List[Reconciliation.Existing] = reconciliations.collect { case r: Reconciliation.Existing => r }
 
-    val allGithubFullPaths: List[FullPath] =
-      reconciliations.map(r => FullPath(s"${asPath(r.path)}${r.formTemplateId.value}"))
+    val allGithubFullPaths = githubTemplates.iterator.map { case (_, content) => content.fullPath }.toSet
     val deletedTemplates: List[Reconciliation.Deleted] =
       mongoLookup.keys.toList
-        .filter(fPath => !allGithubFullPaths.contains_(fPath))
+        .filterNot(allGithubFullPaths.contains)
         .sortBy(_.value)
         .map(fullPath =>
           mongoLookup.get(fullPath).map(_.path) match {
@@ -715,7 +718,7 @@ class DeploymentController @Inject() (
     githubContent: GithubContent,
     filename: Filename
   ): Reconciliation = {
-    val formTemplateId = githubContent.formTemplateId
+    val formTemplateId = githubContent.deploymentId
     val fullPath = githubContent.fullPath
     mongoLookup.get(fullPath) match {
       case None =>

@@ -87,15 +87,23 @@ class CachingService @Inject() (githubService: GithubService, repo: TemplateSnap
       }
       .transform {
         case Success(snapshot) =>
-          val content = snapshot
-            .filter(_.commit.sha == commit.value)
-            .flatMap(_.contents.get(filename))
-            .filter(_.blobSha == blob)
-          if (content.isEmpty)
-            logger.warn(
-              s"Deployment blocked: ${filename.value} no longer matches reviewed commit ${commit.value} and blob ${blob.value}"
-            )
-          Success(content.toRight("The template cache has changed. Refresh the cache and review this template again."))
+          snapshot.flatMap(_.deploymentConflict) match {
+            case Some(error) =>
+              logger.warn(s"Deployment blocked: $error")
+              Success(Left(error))
+            case None =>
+              val content = snapshot
+                .filter(_.commit.sha == commit.value)
+                .flatMap(_.contents.get(filename))
+                .filter(_.blobSha == blob)
+              if (content.isEmpty)
+                logger.warn(
+                  s"Deployment blocked: ${filename.value} no longer matches reviewed commit ${commit.value} and blob ${blob.value}"
+                )
+              Success(
+                content.toRight("The template cache has changed. Refresh the cache and review this template again.")
+              )
+          }
         case Failure(error) =>
           logger.error(s"Deployment blocked: could not verify the shared template cache for ${filename.value}", error)
           Success(Left("Could not verify the template cache. Refresh the cache and review this template again."))
@@ -198,6 +206,7 @@ class CachingService @Inject() (githubService: GithubService, repo: TemplateSnap
                                    )
                        entries  <- githubService.listTemplates(CommitSha(commit.sha))
                        snapshot <- retrieveTemplates(previous, branch, entries)
+                       _        <- EitherT.fromEither[IO](snapshot.deploymentConflict.toLeft(()))
                        _ <-
                          EitherT.liftF[IO, String, ObjectId](IO.fromFuture(IO(repo.publish(pointer, snapshot))))
                      } yield snapshot.metadata

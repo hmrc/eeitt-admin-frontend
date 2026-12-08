@@ -24,6 +24,17 @@ import uk.gov.hmrc.eeittadminfrontend.models.FormTemplateId
 
 case class TemplateSnapshot(commit: Commit, etag: Option[String], contents: Map[Filename, GithubContent]) {
   def metadata: TemplateSnapshot.Metadata = TemplateSnapshot.Metadata(commit, etag, contents.size)
+
+  lazy val deploymentConflict: Option[String] =
+    contents.toList
+      .filter { case (_, entry) => entry.path == GithubPath.RootPath }
+      .groupMap { case (_, entry) => entry.deploymentId.value } { case (filename, _) => filename.value }
+      .toList
+      .sortBy(_._1)
+      .collectFirst {
+        case (id, files) if files.size > 1 =>
+          s"GitHub form templates target the same deployment ID '$id': ${files.sorted.mkString(", ")}"
+      }
 }
 
 object TemplateSnapshot {

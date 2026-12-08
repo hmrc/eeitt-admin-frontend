@@ -16,6 +16,7 @@
 
 package uk.gov.hmrc.eeittadminfrontend.deployment
 
+import java.util.Locale
 import uk.gov.hmrc.eeittadminfrontend.deployment.GithubPath.asPath
 import uk.gov.hmrc.eeittadminfrontend.models.FormTemplateId
 
@@ -26,5 +27,18 @@ case class GithubContent(
   commitSha: CommitSha,
   path: GithubPath
 ) {
-  val fullPath: FullPath = FullPath(s"${asPath(path)}${formTemplateId.value}")
+  val deploymentId: FormTemplateId = path match {
+    case GithubPath.RootPath => FormTemplateId(formTemplateId.value.toLowerCase(Locale.ROOT))
+    case _                   => formTemplateId
+  }
+
+  val fullPath: FullPath = FullPath(s"${asPath(path)}${deploymentId.value}")
+
+  def comparisonContent: ContentValue = (path, content) match {
+    case (GithubPath.RootPath, ContentValue.JsonContent(json)) =>
+      ContentValue.JsonContent(
+        json.mapObject(obj => obj("_id").fold(obj)(id => obj.add("_id", id.mapString(_.toLowerCase(Locale.ROOT)))))
+      )
+    case _ => content
+  }
 }
