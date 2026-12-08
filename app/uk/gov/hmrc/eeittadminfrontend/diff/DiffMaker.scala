@@ -29,7 +29,7 @@ import scala.concurrent.{ Await, ExecutionContext, Future, TimeoutException }
 object DiffMaker {
 
   def inSync(mongo: MongoContent, github: GithubContent): Boolean =
-    mongo.content === github.content && mongo.path === github.path
+    mongo.content === github.comparisonContent && mongo.path === github.path
 
   def getDiff(
     originalFilename: String,
@@ -88,6 +88,6 @@ object DiffMaker {
   def getDiff(filename: Filename, mongo: MongoContent, github: GithubContent, timeout: Duration)(implicit
     ec: ExecutionContext
   ): String =
-    getDiff(filename.value, filename.value, mongo.content, github.content, timeout)
+    getDiff(filename.value, filename.value, mongo.content, github.comparisonContent, timeout)
 
 }

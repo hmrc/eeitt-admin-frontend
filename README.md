@@ -36,6 +36,8 @@ afterwards to download all templates again. Neither action deploys or deletes
 any live forms.
 
 **Show available deployments** lists existing, new and orphaned templates.
+Form IDs are matched in lowercase, as Gform stores them. Two GitHub form
+templates targeting the same lowercase ID cannot be cached for deployment.
 Open a template and review it before deploying. Deploy verifies the reviewed
 commit and file against the shared cache before writing. If verification fails,
 refresh the cache and review the template again.

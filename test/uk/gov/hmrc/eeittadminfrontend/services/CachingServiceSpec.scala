@@ -251,6 +251,28 @@ class CachingServiceSpec extends AnyWordSpec with Matchers with Eventually with 
       verify(github, times(1)).getCommitByPath(root, CommitSha(second.sha))
     }
 
+    "retain the last completed snapshot when two files target the same lowercase form ID" in {
+      val fixture = new Fixture
+      import fixture._
+      head(None, first, firstTag)
+      listing(first, file("old.json", "a"))
+      blob("old.json", "a", "old")
+      cache.refreshCache()
+      await(first)
+      val previousPointer = repo.pointer.futureValue
+
+      head(firstTag, second, secondTag)
+      listing(second, file("first.json", "b"), file("second.json", "c"))
+      blob("first.json", "b", "TST123")
+      blob("second.json", "c", "tst123")
+      cache.refreshCache()
+
+      eventually {
+        cache.cacheStatus.futureValue shouldBe CacheStatus.Failed(Some(CacheStatus.Refreshed(first)))
+      }
+      repo.pointer.futureValue shouldBe previousPointer
+    }
+
     "retain the last completed snapshot during a failed refresh and retry with its ETag" in {
       val fixture = new Fixture
       import fixture._
