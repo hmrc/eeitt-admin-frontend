@@ -18,6 +18,7 @@ package uk.gov.hmrc.eeittadminfrontend.repo
 
 import cats.syntax.all._
 import com.google.inject.ImplementedBy
+import com.mongodb.{ ErrorCategory, MongoWriteException }
 import java.io.{ ByteArrayInputStream, ByteArrayOutputStream, OutputStreamWriter }
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets.UTF_8
@@ -123,6 +124,14 @@ class MongoTemplateSnapshotRepo @Inject() (mongo: PlayMongoComponent, authorizat
           manifests
             .updateOne(and(byKey, matchesCurrent), update, new UpdateOptions().upsert(expected.isEmpty))
             .toFuture()
+            .recoverWith {
+              case error: MongoWriteException
+                  if expected.isEmpty && error.getError.getCategory == ErrorCategory.DUPLICATE_KEY =>
+                discard(id)
+                Future.failed(
+                  new IllegalStateException("Another admin instance already changed the template cache; retry", error)
+                )
+            }
             .flatMap { result =>
               if (result.getMatchedCount == 1 || result.getUpsertedId != null) {
                 previous.flatMap(objectId(_, "previous")).foreach(discard)

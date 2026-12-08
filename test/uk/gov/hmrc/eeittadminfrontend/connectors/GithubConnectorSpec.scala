@@ -77,6 +77,16 @@ class GithubConnectorSpec extends AnyWordSpec with Matchers with EitherValues {
       github.branchHead(Some(tag)).unsafeRunSync() shouldBe Right(BranchHead.NotModified)
     }
 
+    "reject a commit with no template files" in {
+      val github = connector { _ =>
+        json(
+          """[{"type":"file","name":"README.md","path":"README.md","sha":"readme-sha","size":10,"url":"","git_url":"","html_url":""}]"""
+        )
+      }
+
+      github.listTemplates(CommitSha("head-1")).unsafeRunSync().left.value should include("No template files")
+    }
+
     "fail the listing when a directory present at the pinned commit cannot be fetched" in {
       val github = connector { request =>
         request.uri.query.params.get("ref") shouldBe Some("head-1")

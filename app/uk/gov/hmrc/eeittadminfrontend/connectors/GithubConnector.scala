@@ -145,8 +145,10 @@ class GithubConnector @Inject() (authorization: Authorization, proxyProvider: Pr
       presentDirectories =
         subdirectories.filter(dir => root.exists(entry => entry.`type` == "dir" && entry.name == dir))
       subdirectoryEntries <- presentDirectories.traverse(list)
-    } yield (root ++ subdirectoryEntries.flatten)
-      .filter(entry => entry.`type` == "file" && githubExtensions.exists(entry.name.endsWith))).value
+      templates = (root ++ subdirectoryEntries.flatten)
+                    .filter(entry => entry.`type` == "file" && githubExtensions.exists(entry.name.endsWith))
+      _ <- EitherT.cond[IO](templates.nonEmpty, (), s"No template files found at ${commit.value}")
+    } yield templates).value
   }
 
   def getBlob(sha: BlobSha): IO[Either[String, Array[Byte]]] = {
