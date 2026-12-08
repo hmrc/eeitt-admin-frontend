@@ -44,6 +44,11 @@ $govuk-new-typography-scale: true;
     }
 }
 
+.deployment-commit-message {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
 .failure-reason-cell {
     display: block;
     max-width: 400px;

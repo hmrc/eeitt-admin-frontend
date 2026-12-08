@@ -33,8 +33,8 @@ GET        /download-handlebars-schema/:formTemplateId      uk.gov.hmrc.eeittadm
 GET        /deployments                                            uk.gov.hmrc.eeittadminfrontend.controllers.DeploymentController.deployments
 GET        /deployment/home                                        uk.gov.hmrc.eeittadminfrontend.controllers.DeploymentController.deploymentHome
 GET        /deployment/existing/:formTemplateId                    uk.gov.hmrc.eeittadminfrontend.controllers.DeploymentController.deploymentExisting(formTemplateId: FormTemplateId, filename: Filename)
-POST       /deployment/no-version-change/:formTemplateId           uk.gov.hmrc.eeittadminfrontend.controllers.DeploymentController.confirmNoVersionChange(formTemplateId: FormTemplateId, filename: Filename)
-POST       /deployment/version-change/:formTemplateId              uk.gov.hmrc.eeittadminfrontend.controllers.DeploymentController.confirmAllowOldVersionJourney(formTemplateId: FormTemplateId, filename: Filename)
+POST       /deployment/no-version-change/:formTemplateId           uk.gov.hmrc.eeittadminfrontend.controllers.DeploymentController.confirmNoVersionChange(formTemplateId: FormTemplateId, filename: Filename, commit: CommitSha, sha: BlobSha)
+POST       /deployment/version-change/:formTemplateId              uk.gov.hmrc.eeittadminfrontend.controllers.DeploymentController.confirmAllowOldVersionJourney(formTemplateId: FormTemplateId, filename: Filename, commit: CommitSha, sha: BlobSha)
 GET        /deployment/new/:formTemplateId                         uk.gov.hmrc.eeittadminfrontend.controllers.DeploymentController.deploymentNew(formTemplateId: FormTemplateId, filename: Filename, sha: BlobSha)
 GET        /deployment/deleted/:formTemplateId                     uk.gov.hmrc.eeittadminfrontend.controllers.DeploymentController.deploymentDeleted(formTemplateId: FormTemplateId, path: GithubPath)
 GET        /deployment/history/by-date                             uk.gov.hmrc.eeittadminfrontend.controllers.DeploymentController.deploymentsByDate(fromDay: Option[String], fromMonth: Option[String], fromYear: Option[String], toDay: Option[String], toMonth: Option[String], toYear: Option[String])
@@ -42,12 +42,12 @@ POST       /deployment/history/by-date                             uk.gov.hmrc.e
 GET        /deployment/history/:formTemplateId/:sha1/:sha2         uk.gov.hmrc.eeittadminfrontend.controllers.DeploymentController.history(formTemplateId: FormTemplateId, sha1: BlobSha, sha2: BlobSha)
 GET        /deployment/history/:formTemplateId                     uk.gov.hmrc.eeittadminfrontend.controllers.DeploymentController.history1(formTemplateId: FormTemplateId)
 POST       /deployment/refresh-cache                               uk.gov.hmrc.eeittadminfrontend.controllers.DeploymentController.refreshCache(redirectUrl: RedirectUrl)
+POST       /deployment/reset-cache                                 uk.gov.hmrc.eeittadminfrontend.controllers.DeploymentController.resetCache(redirectUrl: RedirectUrl)
 POST       /deployment/delete/:formTemplateId                      uk.gov.hmrc.eeittadminfrontend.controllers.DeploymentController.delete(formTemplateId: FormTemplateId)
 POST       /deployment/delete-handlebars/:formTemplateId           uk.gov.hmrc.eeittadminfrontend.controllers.DeploymentController.deleteHandlebarsTemplate(formTemplateId: FormTemplateId)
 POST       /deployment/delete-handlebars-schema/:formTemplateId    uk.gov.hmrc.eeittadminfrontend.controllers.DeploymentController.deleteHandlebarsSchema(formTemplateId: FormTemplateId)
-POST       /deployment/:filename                                   uk.gov.hmrc.eeittadminfrontend.controllers.DeploymentController.deployFilename(filename: Filename)
-GET        /deployment/:filename                                   uk.gov.hmrc.eeittadminfrontend.controllers.DeploymentController.deployFilenameGet(filename: Filename)
-POST       /deployment/cutNewVersion/:formTemplateId               uk.gov.hmrc.eeittadminfrontend.controllers.DeploymentController.cutNewVersion(formTemplateId: FormTemplateId, filename: Filename)
+POST       /deployment/:filename                                   uk.gov.hmrc.eeittadminfrontend.controllers.DeploymentController.deployFilename(filename: Filename, commit: CommitSha, sha: BlobSha)
+POST       /deployment/cutNewVersion/:formTemplateId               uk.gov.hmrc.eeittadminfrontend.controllers.DeploymentController.cutNewVersion(formTemplateId: FormTemplateId, filename: Filename, commit: CommitSha, sha: BlobSha)
 
 GET         /envelope                        uk.gov.hmrc.eeittadminfrontend.controllers.EnvelopeController.envelope(reason: Option[String] ?= None, envIds: Option[String] ?= None, errorCode: Option[String] ?= None)
 GET         /envelope/:envelopeId            uk.gov.hmrc.eeittadminfrontend.controllers.EnvelopeController.envelopeOptions(envelopeId: EnvelopeId, reason: Option[String] ?= None)

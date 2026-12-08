@@ -18,6 +18,7 @@
 @import uk.gov.hmrc.eeittadminfrontend.models.github.Authorization
 @import uk.gov.hmrc.eeittadminfrontend.deployment.GithubPath.asPath
 @import uk.gov.hmrc.eeittadminfrontend.deployment.GithubPath
+@import play.utils.UriEncoding
 
 @(authorization: Authorization,
   commitSha: CommitSha,
@@ -27,6 +28,6 @@
 
 <a target="_blank"
    title="Show Github content"
-   href="https://github.com/@authorization.repoOwner/@authorization.repoName/blob/@commitSha.value/@asPath(path)">
+   href="https://github.com/@authorization.repoOwner/@authorization.repoName/blob/@commitSha.value/@{asPath(path) + UriEncoding.encodePathSegment(filename.value, "UTF-8")}">
     @filename.value
 </a>

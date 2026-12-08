@@ -21,7 +21,7 @@ import org.http4s.Uri
 import play.api.libs.json.{ JsError, JsString, JsSuccess, Reads }
 import play.api.mvc.{ PathBindable, QueryStringBindable }
 import uk.gov.hmrc.eeittadminfrontend.deployment.GithubPath.{ HandlebarsPath, HandlebarsSchemaPath, RootPath }
-import uk.gov.hmrc.eeittadminfrontend.deployment.{ Filename, GithubPath }
+import uk.gov.hmrc.eeittadminfrontend.deployment.{ BlobSha, CommitSha, Filename, GithubPath }
 import uk.gov.hmrc.eeittadminfrontend.history.HistoryId
 import uk.gov.hmrc.eeittadminfrontend.models.{ BannerId, FormId, FormTemplateId, FormTemplateRawId, ShutterMessageId }
 import uk.gov.hmrc.eeittadminfrontend.models.fileupload.EnvelopeId
@@ -31,6 +31,8 @@ import uk.gov.hmrc.eeittadminfrontend.models.sdes.SdesDestination.fromName
 import uk.gov.hmrc.eeittadminfrontend.translation.TranslationAuditId
 
 object ValueClassBinders {
+  implicit val blobShaQueryBinder: QueryStringBindable[BlobSha] = valueClassQueryBinder(_.value)
+  implicit val commitShaQueryBinder: QueryStringBindable[CommitSha] = valueClassQueryBinder(_.value)
   implicit val historyIdBinder: PathBindable[HistoryId] = valueClassBinder(_.value)
   implicit val translationAuditIdBinder: PathBindable[TranslationAuditId] = valueClassBinder(_.id)
   implicit val formTemplateRawIdBinder: PathBindable[FormTemplateRawId] = valueClassBinder(_.value)

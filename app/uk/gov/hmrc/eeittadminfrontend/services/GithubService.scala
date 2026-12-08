@@ -17,28 +17,32 @@
 package uk.gov.hmrc.eeittadminfrontend.services
 
 import cats.syntax.either._
-import cats.data.{ EitherT, NonEmptyList }
+import cats.data.EitherT
 import cats.effect.IO
 import github4s.domain.{ Commit, Content, RefCommit }
 import io.circe.DecodingFailure
 
+import java.nio.charset.StandardCharsets.UTF_8
 import javax.inject.Inject
-import org.apache.commons.codec.binary.Base64
 import org.slf4j.{ Logger, LoggerFactory }
 import uk.gov.hmrc.eeittadminfrontend.connectors.GithubConnector
 import uk.gov.hmrc.eeittadminfrontend.deployment.{ BlobSha, CommitSha, ContentValue, Filename, GithubPath }
 import uk.gov.hmrc.eeittadminfrontend.models.FormTemplateId
+import uk.gov.hmrc.eeittadminfrontend.models.github.BranchHead
 
 class GithubService @Inject() (githubConnector: GithubConnector) {
 
   private val logger: Logger = LoggerFactory.getLogger(getClass)
 
-  def listTemplates: EitherT[IO, String, NonEmptyList[Content]] = EitherT(githubConnector.listTemplates())
+  def listTemplates(commit: CommitSha): EitherT[IO, String, List[Content]] =
+    EitherT(githubConnector.listTemplates(commit))
 
   def lastCommit: EitherT[IO, String, Commit] = EitherT(githubConnector.lastCommit)
 
-  def getCommitByPath(githubPath: GithubPath): EitherT[IO, String, Commit] = EitherT(
-    githubConnector.getCommitByPath(githubPath)
+  def branchHead(etag: Option[String]): EitherT[IO, String, BranchHead] = EitherT(githubConnector.branchHead(etag))
+
+  def getCommitByPath(githubPath: GithubPath, commit: CommitSha): EitherT[IO, String, Commit] = EitherT(
+    githubConnector.getCommitByPath(githubPath, commit)
   )
 
   def getCommit(commitSha: CommitSha): EitherT[IO, String, RefCommit] = EitherT(githubConnector.getCommit(commitSha))
@@ -67,15 +71,13 @@ class GithubService @Inject() (githubConnector: GithubConnector) {
     }
 
   def getBlob(filename: Filename, sha: BlobSha): EitherT[IO, String, ContentValue] =
-    EitherT(githubConnector.getBlob(sha)).flatMap { blobContent =>
-      blobContent.content.fold(EitherT.leftT[IO, ContentValue](s"No blob content available for sha: $sha")) { content =>
-        val rawJson = new String(Base64.decodeBase64(content), "UTF-8")
-        val json: Either[String, ContentValue] = if (filename.isJson) {
-          io.circe.parser.parse(rawJson).map(ContentValue.JsonContent).leftMap(_.message)
-        } else {
-          ContentValue.TextContent(rawJson).asRight
-        }
-        EitherT.fromEither(json)
-      }
+    EitherT(githubConnector.getBlob(sha)).subflatMap { bytes =>
+      val content = new String(bytes, UTF_8)
+      if (filename.isJson)
+        io.circe.parser
+          .parse(content)
+          .map(ContentValue.JsonContent)
+          .leftMap(error => s"Invalid JSON in ${filename.value} at ${sha.value}: ${error.message}")
+      else Right(ContentValue.TextContent(content))
     }
 }

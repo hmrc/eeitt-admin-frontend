@@ -15,6 +15,7 @@
  *@
 
 @import github4s.domain.Commit
+@import play.api.mvc.request.RequestAttrKey
 @import uk.gov.hmrc.eeittadminfrontend.models.github.Authorization
 @import uk.gov.hmrc.eeittadminfrontend.services.CacheStatus
 @import uk.gov.hmrc.govukfrontend.views.html.components._
@@ -23,7 +24,8 @@
 @this(
   deployment_commit_info: deployment_commit_info,
   formWithCSRF: FormWithCSRF,
-  govukButton: GovukButton
+  govukButton: GovukButton,
+  govukWarningText: GovukWarningText
 )
 
 @(
@@ -39,6 +41,17 @@
         @govukButton(Button(
             preventDoubleClick = Some(true),
             content = Text("Refresh Cache")
+        ))
+    }
+    @formWithCSRF(action = uk.gov.hmrc.eeittadminfrontend.controllers.routes.DeploymentController.resetCache(RedirectUrl(redirectUrl))) {
+        @govukWarningText(WarningText(
+            iconFallbackText = Some("Warning"),
+            content = Text("This clears the shared template cache. The next refresh will download all templates again. Already deployed forms are not affected.")
+        ))
+        @govukButton(Button(
+            preventDoubleClick = Some(true),
+            classes = "govuk-button--warning",
+            content = Text("Clear Cache")
         ))
     }
  }
@@ -59,22 +72,30 @@
     <p class="govuk-body">Github templates cache has not yet been initialized.</p>
 }
 
-@failed() = {
-    <p class="govuk-body">
-    Github templates cache refresh has failed. Most probably new commit has been merged while refresh has been in progress.
-    </p>
+@failed(previous: Option[CacheStatus.Refreshed], message: String) = {
+    @govukWarningText(WarningText(
+        iconFallbackText = Some("Warning"),
+        content = Text(message)
+    ))
+    @previous.map { snapshot =>
+        <p class="govuk-body">The previous cache is still available.</p>
+        @commitInfo(snapshot.commit)
+    }
 }
 
-@inProgress(progress: Int, total: Int, message: Html) = {
-   <h2 class="govuk-heading-m">Refresh in progress... (refresh this page manually to see the progress)</h2>
-   @message
-   <p class="govuk-body"><span class="govuk-!-font-weight-bold">@progress</span> out of <span class="govuk-!-font-weight-bold">@total</span> templates downloaded from Github.</p>
-}
-
-@noCommitWhileInProgress() = {
-    <p class="govuk-body">
-      Something's wrong happened
-    </p>
+@inProgress(progress: Int, total: Option[Int]) = {
+   <script nonce="@request.attrs.get(RequestAttrKey.CSPNonce).getOrElse("")">
+       window.setTimeout(function () {
+           window.location.reload();
+       }, 5000);
+   </script>
+   <h2 class="govuk-heading-m">Refresh in progress</h2>
+   @total.map { count =>
+       <p class="govuk-body"><span class="govuk-!-font-weight-bold">@progress</span> out of <span class="govuk-!-font-weight-bold">@count</span> templates checked.</p>
+   }.getOrElse {
+       <p class="govuk-body">Checking GitHub for template updates.</p>
+   }
+   <p class="govuk-body"><a class="govuk-link" href="@redirectUrl">Check refresh status now</a></p>
 }
 
 @defining(java.time.LocalDate.now()) { to =>
@@ -88,8 +109,14 @@
 @{cacheStatus match {
         case CacheStatus.Refreshed(commit) => ready(commitInfo(commit))
         case CacheStatus.Uninitialized => refreshCache(uninitialized())
-        case CacheStatus.Failed => refreshCache(failed())
-        case CacheStatus.RefreshInProgress(progress, total, Some(commit)) => inProgress(progress, total, commitInfo(commit))
-        case CacheStatus.RefreshInProgress(progress, total, None) => inProgress(progress, total, noCommitWhileInProgress())
+        case CacheStatus.Unavailable =>
+            failed(None, "Could not load the shared GitHub template cache. Try again. If the problem persists, contact support.")
+        case CacheStatus.Failed(previous) =>
+            val message = failed(previous, "Could not refresh the GitHub template cache. Try again. If the problem persists, contact support.")
+            if(previous.isDefined) ready(message) else refreshCache(message)
+        case CacheStatus.ResetFailed(previous) =>
+            val message = failed(previous, "Could not clear the GitHub template cache. Try again. If the problem persists, contact support.")
+            if(previous.isDefined) ready(message) else refreshCache(message)
+        case CacheStatus.RefreshInProgress(progress, total) => inProgress(progress, total)
     }
 }

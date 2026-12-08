@@ -16,116 +16,219 @@
 
 package uk.gov.hmrc.eeittadminfrontend.services
 
-import cats.data.{ EitherT, NonEmptyList }
-import cats.effect.IO
+import cats.data.EitherT
+import cats.effect.{ ContextShift, IO }
+import cats.effect.concurrent.Semaphore
 import cats.syntax.all._
 import github4s.domain.{ Commit, Content }
 import java.util.concurrent.atomic.{ AtomicInteger }
-import java.util.concurrent.CountDownLatch
 import javax.inject.Inject
+import org.mongodb.scala.bson.ObjectId
 import org.slf4j.{ Logger, LoggerFactory }
 import uk.gov.hmrc.eeittadminfrontend.deployment.{ BlobSha, CommitSha, Filename, GithubContent, GithubPath }
-import scala.collection.concurrent.TrieMap
+import uk.gov.hmrc.eeittadminfrontend.models.github.{ BranchHead, TemplateSnapshot }
+import uk.gov.hmrc.eeittadminfrontend.repo.TemplateSnapshotRepo
+
+import scala.concurrent.{ ExecutionContext, Future }
+import scala.util.{ Failure, Success }
+import scala.util.control.NonFatal
 
 sealed trait CacheStatus
 
 object CacheStatus {
   case object Uninitialized extends CacheStatus
-  case object Failed extends CacheStatus
+  case object Unavailable extends CacheStatus
+  case class Failed(previous: Option[Refreshed]) extends CacheStatus
+  case class ResetFailed(previous: Option[Refreshed]) extends CacheStatus
   case class Refreshed(commit: Commit) extends CacheStatus
-  case class RefreshInProgress(progress: Int, total: Int, commit: Option[Commit]) extends CacheStatus
+  case class RefreshInProgress(progress: Int, total: Option[Int]) extends CacheStatus
 }
 
-object RefreshCache {
-  case class Progress(progress: Int, total: Int, commit: Option[Commit])
+object CachingService {
+  sealed trait ResetResult
+  object ResetResult {
+    case object Cleared extends ResetResult
+    case object Failed extends ResetResult
+    case object Busy extends ResetResult
+  }
+
+  private case class Progress(completed: AtomicInteger, total: Option[Int])
+  private case class State(
+    progress: Option[Progress],
+    failed: Boolean,
+    resetFailed: Boolean = false,
+    refreshRevision: Option[Option[ObjectId]] = None
+  )
 }
 
-class CachingService @Inject() (githubService: GithubService) {
+class CachingService @Inject() (githubService: GithubService, repo: TemplateSnapshotRepo)(implicit
+  ec: ExecutionContext
+) {
+  import CachingService._
 
   private val logger: Logger = LoggerFactory.getLogger(getClass)
+  private implicit val contextShift: ContextShift[IO] = IO.contextShift(ec)
+  private val maxConcurrentBlobDownloads = 5L
+  @volatile private var state = State(None, failed = false)
 
-  private val numberOfTemplates: AtomicInteger = new AtomicInteger(0)
+  def readySnapshot: Future[Option[TemplateSnapshot]] =
+    if (state.progress.isDefined) Future.successful(None)
+    else repo.pointer.flatMap(pointer => load(pointer.flatMap(_.current)))
 
-  private val cache: TrieMap[Filename, GithubContent] = new TrieMap()
+  def reviewedContent(filename: Filename, commit: CommitSha, blob: BlobSha): Future[Either[String, GithubContent]] =
+    repo.pointer
+      .flatMap { pointer =>
+        val id = pointer.flatMap(_.current)
+        load(id).flatMap {
+          case Some(snapshot) =>
+            repo.pointer.map(current => Option.when(current.flatMap(_.current) == id)(snapshot))
+          case None => Future.successful(None)
+        }
+      }
+      .transform {
+        case Success(snapshot) =>
+          val content = snapshot
+            .filter(_.commit.sha == commit.value)
+            .flatMap(_.contents.get(filename))
+            .filter(_.blobSha == blob)
+          if (content.isEmpty)
+            logger.warn(
+              s"Deployment blocked: ${filename.value} no longer matches reviewed commit ${commit.value} and blob ${blob.value}"
+            )
+          Success(content.toRight("The template cache has changed. Refresh the cache and review this template again."))
+        case Failure(error) =>
+          logger.error(s"Deployment blocked: could not verify the shared template cache for ${filename.value}", error)
+          Success(Left("Could not verify the template cache. Refresh the cache and review this template again."))
+      }
 
-  private var refreshCommit: Option[Commit] = None
-
-  def githubContents: List[(Filename, GithubContent)] = cache.toList
-
-  def githubContent(filename: Filename): Option[GithubContent] = cache.get(filename)
-
-  def cacheStatus: CacheStatus =
-    if (numberOfTemplates.get == 0)
-      CacheStatus.Uninitialized
-    else if (cache.size == numberOfTemplates.get)
-      refreshCommit.fold[CacheStatus](CacheStatus.Failed)(commit => CacheStatus.Refreshed(commit))
-    else
-      CacheStatus.RefreshInProgress(cache.size, numberOfTemplates.get, refreshCommit)
+  def cacheStatus: Future[CacheStatus] =
+    state.progress match {
+      case Some(progress) => Future.successful(CacheStatus.RefreshInProgress(progress.completed.get(), progress.total))
+      case None =>
+        repo.pointer
+          .map { pointer =>
+            val saved = pointer.flatMap(_.metadata).map(metadata => CacheStatus.Refreshed(metadata.commit))
+            state match {
+              case State(Some(progress), _, _, _) =>
+                CacheStatus.RefreshInProgress(progress.completed.get(), progress.total)
+              case State(None, _, true, _) => CacheStatus.ResetFailed(saved)
+              case State(None, true, _, revision) if revision.forall(_ == pointer.map(_.revision)) =>
+                CacheStatus.Failed(saved)
+              case _ => saved.getOrElse(CacheStatus.Uninitialized)
+            }
+          }
+          .recover { case NonFatal(error) =>
+            logger.error("Could not read the shared GitHub template cache status", error)
+            CacheStatus.Unavailable
+          }
+    }
 
   private def retrieveTemplates(
-    lastCommit: Commit,
-    countDownLatch: CountDownLatch,
-    githubTemplates: NonEmptyList[Content]
-  ): EitherT[IO, String, NonEmptyList[Option[GithubContent]]] = {
-    refreshCommit = Some(lastCommit)
-    cache.clear()
-    numberOfTemplates.set(githubTemplates.size)
-    countDownLatch.countDown()
-    githubTemplates.parTraverse { githubTemplate =>
-      val filename = Filename(githubTemplate.name)
-      val githubPath = GithubPath(githubTemplate.path)
-      val blobSha = BlobSha(githubTemplate.sha)
-      (
-        githubService.retrieveFormTemplate(filename, blobSha, githubPath),
-        githubService.getCommitByPath(githubPath)
-      ).parMapN { case ((formTemplateId, contentValue), commit) =>
-        val githubContent = GithubContent(
-          formTemplateId,
-          contentValue,
-          blobSha,
-          CommitSha(commit.sha),
-          githubPath
-        )
-        logger.info(s"Adding ${filename.value} - ${githubContent.formTemplateId} to cache")
-        cache.put(filename, githubContent)
-      }
+    reusable: Option[TemplateSnapshot],
+    branch: BranchHead.Current,
+    entries: List[Content]
+  ): EitherT[IO, String, TemplateSnapshot] = {
+    val commitSha = CommitSha(branch.commit.sha)
+    val progress = Progress(new AtomicInteger(0), Some(entries.size))
+    if (entries.map(_.name).distinct.size != entries.size)
+      EitherT.leftT("GitHub templates contain duplicate filenames; deployment requires unique filenames")
+    else
+      EitherT
+        .liftF(IO { state = state.copy(progress = Some(progress)) } *> Semaphore[IO](maxConcurrentBlobDownloads))
+        .flatMap { downloads =>
+          entries
+            .groupBy(entry => GithubPath(entry.path))
+            .toList
+            .parTraverse { case (path, files) =>
+              val contents = files.parTraverse { file =>
+                val filename = Filename(file.name)
+                val sha = BlobSha(file.sha)
+                val cached =
+                  reusable.flatMap(_.contents.get(filename)).filter(entry => entry.blobSha == sha && entry.path == path)
+                val content = cached.fold(
+                  EitherT(downloads.withPermit(githubService.retrieveFormTemplate(filename, sha, path).value))
+                ) { entry =>
+                  EitherT.rightT[IO, String]((entry.formTemplateId, entry.content))
+                }
+                content.map { case (formTemplateId, value) =>
+                  val _ = progress.completed.incrementAndGet()
+                  (filename, sha, formTemplateId, value)
+                }
+              }
+              (githubService.getCommitByPath(path, commitSha), contents).parMapN { case (commit, files) =>
+                files.map { case (filename, sha, formTemplateId, value) =>
+                  filename -> GithubContent(formTemplateId, value, sha, CommitSha(commit.sha), path)
+                }
+              }
+            }
+            .map(results => TemplateSnapshot(branch.commit, branch.etag, results.flatten.toMap))
+        }
+  }
+
+  private def begin(): Boolean = synchronized {
+    if (state.progress.isDefined) false
+    else {
+      state = State(Some(Progress(new AtomicInteger(0), None)), failed = false)
+      true
     }
   }
 
-  def refreshCache: RefreshCache.Progress = cacheStatus match {
-    case CacheStatus.RefreshInProgress(progress, total, commit) => RefreshCache.Progress(progress, total, commit)
-    case CacheStatus.Refreshed(_) | CacheStatus.Uninitialized | CacheStatus.Failed =>
-      val shutdownLatch = new CountDownLatch(1)
+  def refreshCache(): Unit =
+    if (begin()) {
+      val refresh = for {
+        pointer <- EitherT.liftF[IO, String, Option[TemplateSnapshotRepo.Pointer]](
+                     IO.fromFuture(IO(repo.pointer))
+                       .flatTap(p =>
+                         IO {
+                           state = state.copy(refreshRevision = Some(p.map(_.revision)))
+                         }
+                       )
+                   )
+        metadata = pointer.flatMap(_.metadata)
+        head <- githubService.branchHead(metadata.flatMap(_.etag))
+        ready <- head match {
+                   case BranchHead.NotModified =>
+                     EitherT.fromOption[IO](metadata, "GitHub returned 304 without a cached snapshot")
+                   case BranchHead.Current(commit, _) if metadata.exists(_.commit.sha == commit.sha) =>
+                     EitherT.fromOption[IO](metadata, "Missing cached GitHub snapshot")
+                   case branch @ BranchHead.Current(commit, _) =>
+                     for {
+                       previous <- EitherT.liftF[IO, String, Option[TemplateSnapshot]](
+                                     IO.fromFuture(IO(load(pointer.flatMap(_.current))))
+                                   )
+                       entries  <- githubService.listTemplates(CommitSha(commit.sha))
+                       snapshot <- retrieveTemplates(previous, branch, entries)
+                       _ <-
+                         EitherT.liftF[IO, String, ObjectId](IO.fromFuture(IO(repo.publish(pointer, snapshot))))
+                     } yield snapshot.metadata
+                 }
+      } yield ready
+      refresh.value.unsafeRunAsync {
+        case Right(Right(metadata)) =>
+          logger.info(s"GitHub template cache is ready at ${metadata.commit.sha} (${metadata.fileCount} files)")
+          state = State(None, failed = false)
+        case Right(Left(error)) =>
+          logger.error(s"Problem refreshing GitHub template cache: $error")
+          state = state.copy(progress = None, failed = true)
+        case Left(error) =>
+          logger.error("Problem refreshing GitHub template cache", error)
+          state = state.copy(progress = None, failed = true)
+      }
+    }
 
-      val populateCache: EitherT[IO, String, Unit] = for {
-        lastCommit      <- githubService.lastCommit
-        githubTemplates <- githubService.listTemplates
-        _               <- retrieveTemplates(lastCommit, shutdownLatch, githubTemplates)
-        lastCommit2     <- githubService.lastCommit
-      } yield
-        if (lastCommit != lastCommit2) {
-          refreshCommit = None
-        } else ()
+  def resetCache(): Future[ResetResult] =
+    if (!begin()) Future.successful(ResetResult.Busy)
+    else
+      repo.clear().transform {
+        case Success(()) =>
+          state = State(None, failed = false)
+          Success(ResetResult.Cleared)
+        case Failure(error) =>
+          logger.error("Could not reset the GitHub template cache", error)
+          state = state.copy(progress = None, resetFailed = true)
+          Success(ResetResult.Failed)
+      }
 
-      populateCache
-        .fold(
-          error => {
-            refreshCommit = None
-            numberOfTemplates.set(0)
-            shutdownLatch.countDown()
-            logger.error(s"Problem when populating cache: $error")
-          },
-          _ => logger.info(s"Cache populated succesfully")
-        )
-        .unsafeRunAsync {
-          case Left(error) =>
-            refreshCommit = None
-            numberOfTemplates.set(0)
-            shutdownLatch.countDown()
-            logger.error(s"[unsafeRunAsync] Problem when populating cache: ${error.getMessage}", error)
-          case Right(()) => logger.info(s"[unsafeRunAsync] Cache populated succesfully")
-        }
-      shutdownLatch.await()
-      RefreshCache.Progress(0, numberOfTemplates.get, refreshCommit)
-  }
+  private def load(id: Option[ObjectId]): Future[Option[TemplateSnapshot]] =
+    id.traverse(repo.read)
 }
