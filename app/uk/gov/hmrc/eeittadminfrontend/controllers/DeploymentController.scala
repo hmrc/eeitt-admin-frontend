@@ -593,24 +593,28 @@ class DeploymentController @Inject() (
   }
 
   def deploymentHome = authorizedRead.async { implicit request =>
-    cachingService.syncSnapshot().map(_ => Ok(deployment_home(authorization, cachingService.cacheStatus)))
+    cachingService.cacheStatus.map { status =>
+      val page = deployment_home(authorization, status)
+      if (status == CacheStatus.Unavailable) ServiceUnavailable(page) else Ok(page)
+    }
   }
 
   private def withLastCommit(
     f: (LastCommitCheck, TemplateSnapshot) => EitherT[Future, String, Result]
   ): Future[Result] =
-    cachingService.syncSnapshot().flatMap { _ =>
-      val resultE: EitherT[Future, String, Result] = cachingService.readySnapshot match {
-        case Some(snapshot) =>
-          githubService.lastCommit
-            .mapK(ioToFuture)
-            .flatMap { lastCommit =>
-              f(LastCommitCheck(CacheStatus.Refreshed(snapshot.commit), lastCommit), snapshot)
-            }
-
-        case None => EitherT.leftT("Cache of Github templates needs refreshing")
-      }
-      resultE.fold(error => BadRequest(error), identity)
+    cachingService.readySnapshot.transformWith {
+      case scala.util.Success(Some(snapshot)) =>
+        val result = githubService.lastCommit
+          .mapK(ioToFuture)
+          .flatMap { lastCommit =>
+            f(LastCommitCheck(CacheStatus.Refreshed(snapshot.commit), lastCommit), snapshot)
+          }
+        result.fold(error => BadRequest(error), identity)
+      case scala.util.Success(None) =>
+        Future.successful(BadRequest("Cache of Github templates needs refreshing"))
+      case scala.util.Failure(error) =>
+        logger.error("Could not load the shared GitHub template cache", error)
+        Future.successful(ServiceUnavailable("Could not load the GitHub template cache. Try again."))
     }
 
   def deployments =

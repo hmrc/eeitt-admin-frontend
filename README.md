@@ -22,9 +22,10 @@ http://localhost/eeitt-admin-frontend
 
 ### Refreshing deployment templates
 
-**Refresh Cache** uses the last complete snapshot from the admin app's MongoDB
-when the cache is not already in memory. It checks `main` using the saved ETag
-and downloads only files with a new path or blob SHA. A failed refresh leaves
+MongoDB is the only store for template snapshots; EEITT Admin does not retain
+a copy between requests. **Refresh Cache** checks `main` using the saved ETag
+and downloads only files with a new path or blob SHA. If the commit is
+unchanged, the refresh reads only MongoDB metadata. A failed refresh leaves
 the last complete snapshot available. Downloads use raw GitHub blobs and
 verify each blob's hash before it is parsed. Incomplete responses and transient
 download failures get one retry; a persistent failure is shown on Deployment.

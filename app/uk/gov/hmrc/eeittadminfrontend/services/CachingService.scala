@@ -31,11 +31,13 @@ import uk.gov.hmrc.eeittadminfrontend.repo.TemplateSnapshotRepo
 
 import scala.concurrent.{ ExecutionContext, Future }
 import scala.util.{ Failure, Success }
+import scala.util.control.NonFatal
 
 sealed trait CacheStatus
 
 object CacheStatus {
   case object Uninitialized extends CacheStatus
+  case object Unavailable extends CacheStatus
   case class Failed(previous: Option[Refreshed]) extends CacheStatus
   case class ResetFailed(previous: Option[Refreshed]) extends CacheStatus
   case class Refreshed(commit: Commit) extends CacheStatus
@@ -50,15 +52,12 @@ object CachingService {
     case object Busy extends ResetResult
   }
 
-  private case class Cached(id: ObjectId, snapshot: TemplateSnapshot) {
-    def status: CacheStatus.Refreshed = CacheStatus.Refreshed(snapshot.commit)
-  }
   private case class Progress(completed: AtomicInteger, total: Option[Int])
   private case class State(
-    snapshot: Option[Cached],
     progress: Option[Progress],
     failed: Boolean,
-    resetFailed: Boolean = false
+    resetFailed: Boolean = false,
+    refreshRevision: Option[Option[ObjectId]] = None
   )
 }
 
@@ -70,48 +69,59 @@ class CachingService @Inject() (githubService: GithubService, repo: TemplateSnap
   private val logger: Logger = LoggerFactory.getLogger(getClass)
   private implicit val contextShift: ContextShift[IO] = IO.contextShift(ec)
   private val maxConcurrentBlobDownloads = 5L
-  @volatile private var state = State(None, None, failed = false)
+  @volatile private var state = State(None, failed = false)
 
-  def githubContents: List[(Filename, GithubContent)] = state.snapshot.fold(List.empty[(Filename, GithubContent)])(
-    _.snapshot.contents.toList
-  )
-
-  def githubContent(filename: Filename): Option[GithubContent] =
-    state.snapshot.flatMap(_.snapshot.contents.get(filename))
-
-  def readySnapshot: Option[TemplateSnapshot] = state match {
-    case State(Some(cached), None, _, _) => Some(cached.snapshot)
-    case _                               => None
-  }
-
-  def refreshedStatus: Option[CacheStatus.Refreshed] =
-    readySnapshot.map(snapshot => CacheStatus.Refreshed(snapshot.commit))
+  def readySnapshot: Future[Option[TemplateSnapshot]] =
+    if (state.progress.isDefined) Future.successful(None)
+    else repo.pointer.flatMap(pointer => load(pointer.flatMap(_.current)))
 
   def reviewedContent(filename: Filename, commit: CommitSha, blob: BlobSha): Future[Either[String, GithubContent]] =
-    loadSnapshotFromStore(state.snapshot).transform {
-      case Success(cached) =>
-        val content = cached
-          .filter(_.snapshot.commit.sha == commit.value)
-          .flatMap(_.snapshot.contents.get(filename))
-          .filter(_.blobSha == blob)
-        if (content.isEmpty)
-          logger.warn(
-            s"Deployment blocked: ${filename.value} no longer matches reviewed commit ${commit.value} and blob ${blob.value}"
-          )
-        Success(content.toRight("The template cache has changed. Refresh the cache and review this template again."))
-      case Failure(error) =>
-        logger.error(s"Deployment blocked: could not verify the shared template cache for ${filename.value}", error)
-        Success(Left("Could not verify the template cache. Refresh the cache and review this template again."))
-    }
+    repo.pointer
+      .flatMap { pointer =>
+        val id = pointer.flatMap(_.current)
+        load(id).flatMap {
+          case Some(snapshot) =>
+            repo.pointer.map(current => Option.when(current.flatMap(_.current) == id)(snapshot))
+          case None => Future.successful(None)
+        }
+      }
+      .transform {
+        case Success(snapshot) =>
+          val content = snapshot
+            .filter(_.commit.sha == commit.value)
+            .flatMap(_.contents.get(filename))
+            .filter(_.blobSha == blob)
+          if (content.isEmpty)
+            logger.warn(
+              s"Deployment blocked: ${filename.value} no longer matches reviewed commit ${commit.value} and blob ${blob.value}"
+            )
+          Success(content.toRight("The template cache has changed. Refresh the cache and review this template again."))
+        case Failure(error) =>
+          logger.error(s"Deployment blocked: could not verify the shared template cache for ${filename.value}", error)
+          Success(Left("Could not verify the template cache. Refresh the cache and review this template again."))
+      }
 
-  def cacheStatus: CacheStatus = state match {
-    case State(_, Some(progress), _, _) =>
-      CacheStatus.RefreshInProgress(progress.completed.get(), progress.total)
-    case State(previous, None, _, true)        => CacheStatus.ResetFailed(previous.map(_.status))
-    case State(previous, None, true, _)        => CacheStatus.Failed(previous.map(_.status))
-    case State(Some(snapshot), None, false, _) => snapshot.status
-    case State(None, None, false, _)           => CacheStatus.Uninitialized
-  }
+  def cacheStatus: Future[CacheStatus] =
+    state.progress match {
+      case Some(progress) => Future.successful(CacheStatus.RefreshInProgress(progress.completed.get(), progress.total))
+      case None =>
+        repo.pointer
+          .map { pointer =>
+            val saved = pointer.flatMap(_.metadata).map(metadata => CacheStatus.Refreshed(metadata.commit))
+            state match {
+              case State(Some(progress), _, _, _) =>
+                CacheStatus.RefreshInProgress(progress.completed.get(), progress.total)
+              case State(None, _, true, _) => CacheStatus.ResetFailed(saved)
+              case State(None, true, _, revision) if revision.forall(_ == pointer.map(_.revision)) =>
+                CacheStatus.Failed(saved)
+              case _ => saved.getOrElse(CacheStatus.Uninitialized)
+            }
+          }
+          .recover { case NonFatal(error) =>
+            logger.error("Could not read the shared GitHub template cache status", error)
+            CacheStatus.Unavailable
+          }
+    }
 
   private def retrieveTemplates(
     reusable: Option[TemplateSnapshot],
@@ -158,7 +168,7 @@ class CachingService @Inject() (githubService: GithubService, repo: TemplateSnap
   private def begin(): Boolean = synchronized {
     if (state.progress.isDefined) false
     else {
-      state = state.copy(progress = Some(Progress(new AtomicInteger(0), None)), failed = false, resetFailed = false)
+      state = State(Some(Progress(new AtomicInteger(0), None)), failed = false)
       true
     }
   }
@@ -166,30 +176,37 @@ class CachingService @Inject() (githubService: GithubService, repo: TemplateSnap
   def refreshCache(): Unit =
     if (begin()) {
       val refresh = for {
-        pointer  <- EitherT.liftF[IO, String, Option[TemplateSnapshotRepo.Pointer]](IO.fromFuture(IO(repo.pointer)))
-        previous <- EitherT.liftF(restore(pointer.flatMap(_.current)))
-        head     <- githubService.branchHead(previous.flatMap(_.snapshot.etag))
-        cached <- head match {
-                    case BranchHead.NotModified =>
-                      EitherT.fromOption[IO](previous, "GitHub returned 304 without a cached snapshot")
-                    case BranchHead.Current(commit, etag) if previous.exists(_.snapshot.commit.sha == commit.sha) =>
-                      EitherT.fromOption[IO](
-                        previous.map(entry => entry.copy(snapshot = entry.snapshot.copy(etag = etag))),
-                        "Missing cached GitHub snapshot"
-                      )
-                    case branch @ BranchHead.Current(commit, _) =>
-                      for {
-                        entries  <- githubService.listTemplates(CommitSha(commit.sha))
-                        snapshot <- retrieveTemplates(previous.map(_.snapshot), branch, entries)
-                        stored <-
-                          EitherT.liftF[IO, String, ObjectId](IO.fromFuture(IO(repo.publish(pointer, snapshot))))
-                      } yield Cached(stored, snapshot)
-                  }
-      } yield cached
+        pointer <- EitherT.liftF[IO, String, Option[TemplateSnapshotRepo.Pointer]](
+                     IO.fromFuture(IO(repo.pointer))
+                       .flatTap(p =>
+                         IO {
+                           state = state.copy(refreshRevision = Some(p.map(_.revision)))
+                         }
+                       )
+                   )
+        metadata = pointer.flatMap(_.metadata)
+        head <- githubService.branchHead(metadata.flatMap(_.etag))
+        ready <- head match {
+                   case BranchHead.NotModified =>
+                     EitherT.fromOption[IO](metadata, "GitHub returned 304 without a cached snapshot")
+                   case BranchHead.Current(commit, _) if metadata.exists(_.commit.sha == commit.sha) =>
+                     EitherT.fromOption[IO](metadata, "Missing cached GitHub snapshot")
+                   case branch @ BranchHead.Current(commit, _) =>
+                     for {
+                       previous <- EitherT.liftF[IO, String, Option[TemplateSnapshot]](
+                                     IO.fromFuture(IO(load(pointer.flatMap(_.current))))
+                                   )
+                       entries  <- githubService.listTemplates(CommitSha(commit.sha))
+                       snapshot <- retrieveTemplates(previous, branch, entries)
+                       _ <-
+                         EitherT.liftF[IO, String, ObjectId](IO.fromFuture(IO(repo.publish(pointer, snapshot))))
+                     } yield snapshot.metadata
+                 }
+      } yield ready
       refresh.value.unsafeRunAsync {
-        case Right(Right(cached @ Cached(_, snapshot))) =>
-          logger.info(s"GitHub template cache is ready at ${snapshot.commit.sha} (${snapshot.contents.size} files)")
-          state = State(Some(cached), None, failed = false)
+        case Right(Right(metadata)) =>
+          logger.info(s"GitHub template cache is ready at ${metadata.commit.sha} (${metadata.fileCount} files)")
+          state = State(None, failed = false)
         case Right(Left(error)) =>
           logger.error(s"Problem refreshing GitHub template cache: $error")
           state = state.copy(progress = None, failed = true)
@@ -204,7 +221,7 @@ class CachingService @Inject() (githubService: GithubService, repo: TemplateSnap
     else
       repo.clear().transform {
         case Success(()) =>
-          state = State(None, None, failed = false)
+          state = State(None, failed = false)
           Success(ResetResult.Cleared)
         case Failure(error) =>
           logger.error("Could not reset the GitHub template cache", error)
@@ -212,40 +229,6 @@ class CachingService @Inject() (githubService: GithubService, repo: TemplateSnap
           Success(ResetResult.Failed)
       }
 
-  def syncSnapshot(): Future[Unit] = {
-    val before = state
-    if (before.progress.isDefined) Future.unit
-    else
-      loadSnapshotFromStore(before.snapshot).transform {
-        case Success(cached) =>
-          synchronized {
-            if ((state eq before) && before.snapshot.map(_.id) != cached.map(_.id))
-              state = State(cached, None, failed = false)
-          }
-          Success(())
-        case Failure(error) =>
-          logger.error("Could not load the persisted GitHub template cache", error)
-          synchronized {
-            if (state eq before) state = before.copy(failed = true)
-          }
-          Success(())
-      }
-  }
-
-  private def loadSnapshotFromStore(known: Option[Cached]): Future[Option[Cached]] =
-    repo.pointer.flatMap(pointer => load(pointer.flatMap(_.current), known))
-
-  private def load(id: Option[ObjectId], known: Option[Cached]): Future[Option[Cached]] =
-    id.traverse { current =>
-      known.filter(_.id == current) match {
-        case Some(cached) => Future.successful(cached)
-        case None         => repo.read(current).map(Cached(current, _))
-      }
-    }
-
-  private def restore(id: Option[ObjectId]): IO[Option[Cached]] =
-    IO.fromFuture(IO(load(id, state.snapshot))).map { cached =>
-      state = state.copy(snapshot = cached)
-      cached
-    }
+  private def load(id: Option[ObjectId]): Future[Option[TemplateSnapshot]] =
+    id.traverse(repo.read)
 }

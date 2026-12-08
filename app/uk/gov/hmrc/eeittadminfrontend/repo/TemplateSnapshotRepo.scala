@@ -16,6 +16,7 @@
 
 package uk.gov.hmrc.eeittadminfrontend.repo
 
+import cats.syntax.all._
 import com.google.inject.ImplementedBy
 import java.io.{ ByteArrayInputStream, ByteArrayOutputStream, OutputStreamWriter }
 import java.nio.ByteBuffer
@@ -45,7 +46,7 @@ trait TemplateSnapshotRepo {
 }
 
 object TemplateSnapshotRepo {
-  case class Pointer(revision: ObjectId, current: Option[ObjectId])
+  case class Pointer(revision: ObjectId, current: Option[ObjectId], metadata: Option[TemplateSnapshot.Metadata] = None)
 }
 
 @Singleton
@@ -66,7 +67,31 @@ class MongoTemplateSnapshotRepo @Inject() (mongo: PlayMongoComponent, authorizat
     Option(doc.get(key)).filter(_.isObjectId).map(_.asObjectId().getValue)
 
   override def pointer: Future[Option[Pointer]] =
-    manifest.map(_.map(doc => Pointer(doc.getObjectId("revision").getValue, objectId(doc, "current"))))
+    manifest.flatMap(_.traverse { doc =>
+      val revision = doc.getObjectId("revision").getValue
+      val current = objectId(doc, "current")
+      current match {
+        case Some(id) if objectId(doc, "metadataSnapshotId").contains(id) =>
+          val metadata = Json.parse(doc.getDocument("snapshotMetadata").toJson).as[TemplateSnapshot.Metadata]
+          Future.successful(Pointer(revision, current, Some(metadata)))
+        case Some(id) =>
+          // Backfill old manifests without rewriting the snapshot or changing its revision.
+          read(id).flatMap { snapshot =>
+            val metadata = snapshot.metadata
+            manifests
+              .updateOne(and(byKey, equal("revision", BsonObjectId(revision))), metadataUpdate(id, metadata))
+              .toFuture()
+              .map(_ => Pointer(revision, current, Some(metadata)))
+          }
+        case None => Future.successful(Pointer(revision, None))
+      }
+    })
+
+  private def metadataUpdate(id: ObjectId, metadata: TemplateSnapshot.Metadata) =
+    combine(
+      set("metadataSnapshotId", BsonObjectId(id)),
+      set("snapshotMetadata", BsonDocument(Json.stringify(Json.toJson(metadata))))
+    )
 
   override def read(id: ObjectId): Future[TemplateSnapshot] =
     (files.downloadToObservable(id): Observable[ByteBuffer]).toFuture().map { chunks =>
@@ -91,7 +116,8 @@ class MongoTemplateSnapshotRepo @Inject() (mongo: PlayMongoComponent, authorizat
           val update = combine(
             set("revision", BsonObjectId(id)),
             set("current", BsonObjectId(id)),
-            set("previous", expected.flatMap(_.current).fold[BsonValue](BsonNull())(BsonObjectId(_)))
+            set("previous", expected.flatMap(_.current).fold[BsonValue](BsonNull())(BsonObjectId(_))),
+            metadataUpdate(id, snapshot.metadata)
           )
           // Only a fully uploaded snapshot can become current. The compare-and-set prevents stale writers winning.
           manifests
@@ -115,7 +141,13 @@ class MongoTemplateSnapshotRepo @Inject() (mongo: PlayMongoComponent, authorizat
     manifests
       .findOneAndUpdate(
         byKey,
-        combine(set("revision", BsonObjectId(new ObjectId())), unset("current"), unset("previous")),
+        combine(
+          set("revision", BsonObjectId(new ObjectId())),
+          unset("current"),
+          unset("previous"),
+          unset("metadataSnapshotId"),
+          unset("snapshotMetadata")
+        ),
         new FindOneAndUpdateOptions().upsert(true)
       )
       .headOption()

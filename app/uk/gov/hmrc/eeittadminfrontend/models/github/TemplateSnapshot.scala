@@ -22,7 +22,9 @@ import play.api.libs.json._
 import uk.gov.hmrc.eeittadminfrontend.deployment.{ BlobSha, CommitSha, ContentValue, Filename, GithubContent, GithubPath }
 import uk.gov.hmrc.eeittadminfrontend.models.FormTemplateId
 
-case class TemplateSnapshot(commit: Commit, etag: Option[String], contents: Map[Filename, GithubContent])
+case class TemplateSnapshot(commit: Commit, etag: Option[String], contents: Map[Filename, GithubContent]) {
+  def metadata: TemplateSnapshot.Metadata = TemplateSnapshot.Metadata(commit, etag, contents.size)
+}
 
 object TemplateSnapshot {
   private case class StoredTemplate(
@@ -47,6 +49,8 @@ object TemplateSnapshot {
 
   private case class StoredSnapshot(commit: Commit, etag: Option[String], templates: List[StoredTemplate])
   private implicit val commitFormat: OFormat[Commit] = Json.format[Commit]
+  case class Metadata(commit: Commit, etag: Option[String], fileCount: Int)
+  implicit val metadataFormat: OFormat[Metadata] = Json.format[Metadata]
   private implicit val storedTemplateFormat: OFormat[StoredTemplate] = Json.format[StoredTemplate]
   private implicit val storedSnapshotFormat: OFormat[StoredSnapshot] = Json.format[StoredSnapshot]
 

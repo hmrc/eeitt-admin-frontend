@@ -109,6 +109,8 @@
 @{cacheStatus match {
         case CacheStatus.Refreshed(commit) => ready(commitInfo(commit))
         case CacheStatus.Uninitialized => refreshCache(uninitialized())
+        case CacheStatus.Unavailable =>
+            failed(None, "Could not load the shared GitHub template cache. Try again. If the problem persists, contact support.")
         case CacheStatus.Failed(previous) =>
             val message = failed(previous, "Could not refresh the GitHub template cache. Try again. If the problem persists, contact support.")
             if(previous.isDefined) ready(message) else refreshCache(message)

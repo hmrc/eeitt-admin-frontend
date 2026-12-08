@@ -31,7 +31,7 @@ import org.scalatest.time.{ Millis, Seconds, Span }
 import org.scalatest.wordspec.AnyWordSpec
 import org.scalatestplus.mockito.MockitoSugar
 import scala.concurrent.{ ExecutionContext, Future, Promise }
-import uk.gov.hmrc.eeittadminfrontend.deployment.{ BlobSha, CommitSha, ContentValue, Filename, GithubPath }
+import uk.gov.hmrc.eeittadminfrontend.deployment.{ BlobSha, CommitSha, ContentValue, Filename, GithubContent, GithubPath }
 import uk.gov.hmrc.eeittadminfrontend.models.FormTemplateId
 import uk.gov.hmrc.eeittadminfrontend.models.github.{ BranchHead, TemplateSnapshot }
 import uk.gov.hmrc.eeittadminfrontend.repo.TemplateSnapshotRepo
@@ -57,16 +57,23 @@ class CachingServiceSpec extends AnyWordSpec with Matchers with Eventually with 
   private class Fixture {
     val github: GithubService = mock[GithubService]
     @volatile var pointerFailure: Option[Exception] = None
+    @volatile var readFailure: Option[Exception] = None
+    @volatile var readGate: Future[Unit] = Future.unit
+    val reads = new AtomicInteger(0)
     val repo: TemplateSnapshotRepo = new TemplateSnapshotRepo {
       private var head: Option[Pointer] = None
       private var saved: Map[ObjectId, TemplateSnapshot] = Map.empty
 
       def pointer: Future[Option[Pointer]] = synchronized(pointerFailure.fold(Future.successful(head))(Future.failed))
-      def read(id: ObjectId): Future[TemplateSnapshot] = synchronized(Future.successful(saved(id)))
+      def read(id: ObjectId): Future[TemplateSnapshot] = synchronized {
+        val snapshot = saved(id)
+        val _ = reads.incrementAndGet()
+        readFailure.fold(readGate.map(_ => snapshot))(Future.failed)
+      }
       def publish(expected: Option[Pointer], snapshot: TemplateSnapshot): Future[ObjectId] = synchronized {
         require(head == expected)
         val id = new ObjectId()
-        head = Some(Pointer(id, Some(id)))
+        head = Some(Pointer(id, Some(id), Some(snapshot.metadata)))
         saved = Map(id -> snapshot)
         Future.successful(id)
       }
@@ -93,8 +100,11 @@ class CachingServiceSpec extends AnyWordSpec with Matchers with Eventually with 
     }
 
     def await(commit: Commit): Assertion = eventually {
-      cache.cacheStatus shouldBe CacheStatus.Refreshed(commit)
+      cache.cacheStatus.futureValue shouldBe CacheStatus.Refreshed(commit)
     }
+
+    def contents: Map[Filename, GithubContent] =
+      cache.readySnapshot.futureValue.get.contents
   }
 
   "Resolving a reviewed template for deployment" should {
@@ -118,7 +128,7 @@ class CachingServiceSpec extends AnyWordSpec with Matchers with Eventually with 
       listing(second, file(name.value, "a"))
       otherInstance.refreshCache()
       eventually {
-        otherInstance.cacheStatus shouldBe CacheStatus.Refreshed(second)
+        otherInstance.cacheStatus.futureValue shouldBe CacheStatus.Refreshed(second)
       }
 
       cache.reviewedContent(name, firstCommit, BlobSha("a")).futureValue.isLeft shouldBe true
@@ -127,7 +137,7 @@ class CachingServiceSpec extends AnyWordSpec with Matchers with Eventually with 
       cache.reviewedContent(name, secondCommit, BlobSha("a")).futureValue.isLeft shouldBe true
     }
 
-    "refuse to resolve a write from memory if MongoDB is unavailable" in {
+    "reject a deployment if the snapshot is cleared while its contents are being read" in {
       val fixture = new Fixture
       import fixture._
       val name = Filename("form.json")
@@ -137,8 +147,31 @@ class CachingServiceSpec extends AnyWordSpec with Matchers with Eventually with 
       cache.refreshCache()
       await(first)
 
+      val gate = Promise[Unit]()
+      readGate = gate.future
+      val result = cache.reviewedContent(name, CommitSha(first.sha), BlobSha("a"))
+      eventually(reads.get() shouldBe 1)
+      new CachingService(github, repo).resetCache().futureValue shouldBe CachingService.ResetResult.Cleared
+      gate.success(())
+      result.futureValue.isLeft shouldBe true
+    }
+
+    "refuse to use a previously read snapshot if MongoDB is unavailable" in {
+      val fixture = new Fixture
+      import fixture._
+      val name = Filename("form.json")
+      head(None, first, firstTag)
+      listing(first, file(name.value, "a"))
+      blob(name.value, "a", "form")
+      cache.refreshCache()
+      await(first)
+      contents.keySet shouldBe Set(name)
+
+      readFailure = Some(new java.io.IOException("GridFS unavailable"))
+      cache.readySnapshot.failed.futureValue shouldBe readFailure.get
+      cache.reviewedContent(name, CommitSha(first.sha), BlobSha("a")).futureValue.isLeft shouldBe true
       pointerFailure = Some(new java.io.IOException("MongoDB unavailable"))
-      cache.githubContent(name).isDefined shouldBe true
+      cache.cacheStatus.futureValue shouldBe CacheStatus.Unavailable
       cache.reviewedContent(name, CommitSha(first.sha), BlobSha("a")).futureValue shouldBe
         Left("Could not verify the template cache. Refresh the cache and review this template again.")
     }
@@ -166,12 +199,12 @@ class CachingServiceSpec extends AnyWordSpec with Matchers with Eventually with 
       cache.refreshCache()
       eventually {
         started.get() shouldBe 5
-        cache.cacheStatus shouldBe CacheStatus.RefreshInProgress(0, Some(6))
+        cache.cacheStatus.futureValue shouldBe CacheStatus.RefreshInProgress(0, Some(6))
       }
       pending.head.success(())
       eventually {
         started.get() shouldBe 6
-        cache.cacheStatus shouldBe CacheStatus.RefreshInProgress(1, Some(6))
+        cache.cacheStatus.futureValue shouldBe CacheStatus.RefreshInProgress(1, Some(6))
       }
       pending.tail.foreach(_.success(()))
       await(first)
@@ -187,12 +220,20 @@ class CachingServiceSpec extends AnyWordSpec with Matchers with Eventually with 
       blob("removed.json", "c", "removed")
       cache.refreshCache()
       await(first)
+      reads.get() shouldBe 0
 
       val _ = when(github.branchHead(firstTag)).thenReturn(EitherT.rightT[IO, String](BranchHead.NotModified))
       cache.refreshCache()
       await(first)
+      reads.get() shouldBe 0
       verify(github, times(1)).listTemplates(CommitSha(first.sha))
       verify(github, times(1)).getCommitByPath(root, CommitSha(first.sha))
+
+      head(firstTag, first, None)
+      cache.refreshCache()
+      await(first)
+      reads.get() shouldBe 0
+      verify(github, times(1)).listTemplates(CommitSha(first.sha))
 
       head(firstTag, second, secondTag)
       listing(second, file("retained.json", "a"), file("edited.json", "d"), file("added.json", "e"))
@@ -201,9 +242,11 @@ class CachingServiceSpec extends AnyWordSpec with Matchers with Eventually with 
       cache.refreshCache()
       await(second)
 
-      cache.githubContents.map(_._1.value).toSet shouldBe Set("retained.json", "edited.json", "added.json")
-      cache.githubContent(Filename("retained.json")).map(_.commitSha) shouldBe Some(CommitSha(second.sha))
-      cache.githubContent(Filename("edited.json")).map(_.blobSha) shouldBe Some(BlobSha("d"))
+      reads.get() shouldBe 1
+      val loaded = contents
+      loaded.keySet.map(_.value) shouldBe Set("retained.json", "edited.json", "added.json")
+      loaded(Filename("retained.json")).commitSha shouldBe CommitSha(second.sha)
+      loaded(Filename("edited.json")).blobSha shouldBe BlobSha("d")
       verify(github, times(1)).retrieveFormTemplate(Filename("retained.json"), BlobSha("a"), root)
       verify(github, times(1)).getCommitByPath(root, CommitSha(second.sha))
     }
@@ -225,16 +268,14 @@ class CachingServiceSpec extends AnyWordSpec with Matchers with Eventually with 
       cache.refreshCache()
       cache.refreshCache()
       eventually {
-        cache.cacheStatus shouldBe CacheStatus.RefreshInProgress(0, Some(1))
+        cache.cacheStatus.futureValue shouldBe CacheStatus.RefreshInProgress(0, Some(1))
       }
-      cache.githubContents.map(_._1.value) shouldBe List("old.json")
-      cache.refreshedStatus shouldBe None
+      cache.readySnapshot.futureValue shouldBe None
       pending.success(Left("Blob request failed"))
       eventually {
-        cache.cacheStatus shouldBe CacheStatus.Failed(Some(CacheStatus.Refreshed(first)))
+        cache.cacheStatus.futureValue shouldBe CacheStatus.Failed(Some(CacheStatus.Refreshed(first)))
       }
-      cache.githubContents.map(_._1.value) shouldBe List("old.json")
-      cache.refreshedStatus shouldBe Some(CacheStatus.Refreshed(first))
+      contents.keySet shouldBe Set(Filename("old.json"))
       verify(github, times(1)).branchHead(firstTag)
 
       blob("new.json", "b", "new")
@@ -242,7 +283,7 @@ class CachingServiceSpec extends AnyWordSpec with Matchers with Eventually with 
       await(second)
       verify(github, times(2)).branchHead(firstTag)
       verify(github, never()).branchHead(secondTag)
-      cache.githubContents.map(_._1.value) shouldBe List("new.json")
+      contents.keySet shouldBe Set(Filename("new.json"))
     }
 
     "finish at the captured commit when HEAD moves during refresh" in {
@@ -256,7 +297,7 @@ class CachingServiceSpec extends AnyWordSpec with Matchers with Eventually with 
         .thenReturn(EitherT(IO.fromFuture(IO(pending.future))))
       cache.refreshCache()
       eventually {
-        cache.cacheStatus shouldBe CacheStatus.RefreshInProgress(0, Some(1))
+        cache.cacheStatus.futureValue shouldBe CacheStatus.RefreshInProgress(0, Some(1))
       }
       pending.success(Right(payload("form")))
       await(second)
@@ -268,7 +309,7 @@ class CachingServiceSpec extends AnyWordSpec with Matchers with Eventually with 
       blob("form.json", "c", "form")
       cache.refreshCache()
       await(third)
-      cache.githubContent(Filename("form.json")).map(_.blobSha) shouldBe Some(BlobSha("c"))
+      contents(Filename("form.json")).blobSha shouldBe BlobSha("c")
     }
 
     "reuse persisted data after restart and download again only after an explicit reset" in {
@@ -281,24 +322,26 @@ class CachingServiceSpec extends AnyWordSpec with Matchers with Eventually with 
       await(first)
 
       val restarted = new CachingService(github, repo)
+      restarted.cacheStatus.futureValue shouldBe CacheStatus.Refreshed(first)
+      reads.get() shouldBe 0
       val _ = when(github.branchHead(firstTag)).thenReturn(EitherT.rightT[IO, String](BranchHead.NotModified))
       restarted.refreshCache()
       eventually {
-        restarted.cacheStatus shouldBe CacheStatus.Refreshed(first)
+        restarted.cacheStatus.futureValue shouldBe CacheStatus.Refreshed(first)
       }
-      restarted.githubContent(Filename("form.json")) shouldBe cache.githubContent(Filename("form.json"))
+      restarted.readySnapshot.futureValue.get.contents shouldBe contents
+      reads.get() shouldBe 2
       verify(github, times(1)).listTemplates(CommitSha(first.sha))
       verify(github, times(1)).retrieveFormTemplate(Filename("form.json"), BlobSha("a"), root)
 
       restarted.resetCache().futureValue shouldBe CachingService.ResetResult.Cleared
-      restarted.cacheStatus shouldBe CacheStatus.Uninitialized
-      cache.syncSnapshot().futureValue
-      cache.githubContents shouldBe empty
+      restarted.cacheStatus.futureValue shouldBe CacheStatus.Uninitialized
+      cache.readySnapshot.futureValue shouldBe None
       verify(github, times(1)).branchHead(None)
 
       restarted.refreshCache()
       eventually {
-        restarted.cacheStatus shouldBe CacheStatus.Refreshed(first)
+        restarted.cacheStatus.futureValue shouldBe CacheStatus.Refreshed(first)
       }
       verify(github, times(2)).retrieveFormTemplate(Filename("form.json"), BlobSha("a"), root)
     }
