@@ -98,6 +98,8 @@ class GformConnector @Inject() (wsHttp: HttpClientV2, sc: ServicesConfig) {
       .map { response =>
         if (response.status == 204) // Results.NoContent
           Right(Option.empty[String])
+        else if (response.status == 200) // Ok (but with message in body)
+          Right(Some(response.body))
         else
           Left((Json.parse(response.body) \ "error").as[String])
       }

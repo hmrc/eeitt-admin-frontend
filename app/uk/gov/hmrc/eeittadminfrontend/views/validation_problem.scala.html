@@ -26,5 +26,5 @@
 
 @validationWarning.fold(HtmlFormat.empty)(warning => govukErrorSummary(ErrorSummary(
     title = Text("Validation problem"),
-    description = Text(warning)
+    description = HtmlContent(warning.split("\n").mkString("<br>")),
 )))
