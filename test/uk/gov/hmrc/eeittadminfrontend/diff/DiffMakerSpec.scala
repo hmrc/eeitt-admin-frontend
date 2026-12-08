@@ -17,40 +17,37 @@
 package uk.gov.hmrc.eeittadminfrontend.diff
 
 import io.circe.Json
-import org.scalatest.matchers.should.Matchers
-import org.scalatest.wordspec.AnyWordSpec
+import munit.FunSuite
 import uk.gov.hmrc.eeittadminfrontend.deployment.{ BlobSha, CommitSha, ContentValue, GithubContent, GithubPath, MongoContent }
 import uk.gov.hmrc.eeittadminfrontend.models.FormTemplateId
 
-class DiffMakerSpec extends AnyWordSpec with Matchers {
+class DiffMakerSpec extends FunSuite {
   private def form(id: String, name: String): ContentValue =
     ContentValue.JsonContent(Json.obj("_id" -> Json.fromString(id), "name" -> Json.fromString(name)))
 
-  "Comparing deployment templates" should {
-    "match an uppercase GitHub form ID against Gform's lowercase ID without hiding other changes" in {
-      val github =
-        GithubContent(
-          FormTemplateId("TST123"),
-          form("TST123", "Test"),
-          BlobSha("a"),
-          CommitSha("b"),
-          GithubPath.RootPath
-        )
-      val mongo = MongoContent(FormTemplateId("tst123"), form("tst123", "Test"), GithubPath.RootPath)
+  test("match an uppercase GitHub form ID against Gform's lowercase ID without hiding other changes") {
+    val github =
+      GithubContent(
+        FormTemplateId("TST123"),
+        form("TST123", "Test"),
+        BlobSha("a"),
+        CommitSha("b"),
+        GithubPath.RootPath
+      )
+    val mongo = MongoContent(FormTemplateId("tst123"), form("tst123", "Test"), GithubPath.RootPath)
 
-      github.fullPath shouldBe mongo.fullPath
-      DiffMaker.inSync(mongo, github) shouldBe true
-      DiffMaker.inSync(mongo, github.copy(content = form("TST123", "test"))) shouldBe false
-      github.content shouldBe form("TST123", "Test")
-    }
+    assertEquals(github.fullPath, mongo.fullPath)
+    assert(DiffMaker.inSync(mongo, github))
+    assert(!DiffMaker.inSync(mongo, github.copy(content = form("TST123", "test"))))
+    assertEquals(github.content, form("TST123", "Test"))
+  }
 
-    "preserve case in schema IDs and payloads" in {
-      val path = GithubPath.HandlebarsSchemaPath
-      val github = GithubContent(FormTemplateId("TST123"), form("TST123", "Test"), BlobSha("a"), CommitSha("b"), path)
-      val mongo = MongoContent(FormTemplateId("tst123"), form("tst123", "Test"), path)
+  test("preserve case in schema IDs and payloads") {
+    val path = GithubPath.HandlebarsSchemaPath
+    val github = GithubContent(FormTemplateId("TST123"), form("TST123", "Test"), BlobSha("a"), CommitSha("b"), path)
+    val mongo = MongoContent(FormTemplateId("tst123"), form("tst123", "Test"), path)
 
-      github.fullPath should not be mongo.fullPath
-      DiffMaker.inSync(mongo, github) shouldBe false
-    }
+    assertNotEquals(github.fullPath, mongo.fullPath)
+    assert(!DiffMaker.inSync(mongo, github))
   }
 }
