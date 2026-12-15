@@ -32,8 +32,9 @@ import scala.concurrent.ExecutionContext
 sealed trait CacheStatus
 
 object CacheStatus {
+  val commitChangedMessage = "A new commit has been merged while the refresh was in progress."
   case object Uninitialized extends CacheStatus
-  case object Failed extends CacheStatus
+  case class Failed(reason: String) extends CacheStatus
   case class Refreshed(commit: Commit) extends CacheStatus
   case class RefreshInProgress(progress: Int, total: Int, commit: Option[Commit]) extends CacheStatus
 }
@@ -56,15 +57,19 @@ class CachingService @Inject() (githubService: GithubService)(implicit ec: Execu
 
   private var refreshCommit: Option[Commit] = None
 
+  @volatile private var lastError: Option[String] = None
+
   def githubContents: List[(Filename, GithubContent)] = cache.toList
 
   def githubContent(filename: Filename): Option[GithubContent] = cache.get(filename)
 
   def cacheStatus: CacheStatus =
     if (numberOfTemplates.get == 0)
-      CacheStatus.Uninitialized
+      lastError.fold[CacheStatus](CacheStatus.Uninitialized)(CacheStatus.Failed(_))
     else if (cache.size == numberOfTemplates.get)
-      refreshCommit.fold[CacheStatus](CacheStatus.Failed)(commit => CacheStatus.Refreshed(commit))
+      refreshCommit.fold[CacheStatus](CacheStatus.Failed(lastError.getOrElse(CacheStatus.commitChangedMessage)))(
+        commit => CacheStatus.Refreshed(commit)
+      )
     else
       CacheStatus.RefreshInProgress(cache.size, numberOfTemplates.get, refreshCommit)
 
@@ -78,7 +83,7 @@ class CachingService @Inject() (githubService: GithubService)(implicit ec: Execu
     numberOfTemplates.set(githubTemplates.size)
     countDownLatch.countDown()
 
-    // The commit is looked up by directory (GithubPath has only 3 values), so one call serves all templates in it.
+    // The commit is looked up by directory (trait GithubPath has only 3 values), so one call serves all templates in it.
     val commitsByPath: EitherT[IO, String, Map[GithubPath, Commit]] =
       githubTemplates.toList
         .map(template => GithubPath(template.path))
@@ -112,7 +117,8 @@ class CachingService @Inject() (githubService: GithubService)(implicit ec: Execu
 
   def refreshCache: RefreshCache.Progress = cacheStatus match {
     case CacheStatus.RefreshInProgress(progress, total, commit) => RefreshCache.Progress(progress, total, commit)
-    case CacheStatus.Refreshed(_) | CacheStatus.Uninitialized | CacheStatus.Failed =>
+    case CacheStatus.Refreshed(_) | CacheStatus.Uninitialized | CacheStatus.Failed(_) =>
+      lastError = None
       val shutdownLatch = new CountDownLatch(1)
 
       val populateCache: EitherT[IO, String, Unit] = for {
@@ -129,6 +135,7 @@ class CachingService @Inject() (githubService: GithubService)(implicit ec: Execu
         .fold(
           error => {
             refreshCommit = None
+            lastError = Some(error)
             numberOfTemplates.set(0)
             shutdownLatch.countDown()
             logger.error(s"Problem when populating cache: $error")
@@ -138,6 +145,7 @@ class CachingService @Inject() (githubService: GithubService)(implicit ec: Execu
         .unsafeRunAsync {
           case Left(error) =>
             refreshCommit = None
+            lastError = Some(Option(error.getMessage).getOrElse(error.toString))
             numberOfTemplates.set(0)
             shutdownLatch.countDown()
             logger.error(s"[unsafeRunAsync] Problem when populating cache: ${error.getMessage}", error)
