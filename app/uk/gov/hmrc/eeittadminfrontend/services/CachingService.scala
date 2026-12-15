@@ -77,24 +77,34 @@ class CachingService @Inject() (githubService: GithubService)(implicit ec: Execu
     cache.clear()
     numberOfTemplates.set(githubTemplates.size)
     countDownLatch.countDown()
-    EitherT.liftF[IO, String, Semaphore[IO]](Semaphore[IO](maxConcurrentDownloads)).flatMap { permits =>
+
+    // The commit is looked up by directory (GithubPath has only 3 values), so one call serves all templates in it.
+    val commitsByPath: EitherT[IO, String, Map[GithubPath, Commit]] =
+      githubTemplates.toList
+        .map(template => GithubPath(template.path))
+        .distinct
+        .parTraverse(path => githubService.getCommitByPath(path).map(path -> _))
+        .map(_.toMap)
+
+    val downloads: EitherT[IO, String, Semaphore[IO]] = EitherT.liftF(Semaphore[IO](maxConcurrentDownloads))
+
+    (commitsByPath, downloads).tupled.flatMap { case (commits, permits) =>
       githubTemplates.parTraverse { githubTemplate =>
         val filename = Filename(githubTemplate.name)
         val githubPath = GithubPath(githubTemplate.path)
         val blobSha = BlobSha(githubTemplate.sha)
-        (
-          EitherT(permits.withPermit(githubService.retrieveFormTemplate(filename, blobSha, githubPath).value)),
-          githubService.getCommitByPath(githubPath)
-        ).parMapN { case ((formTemplateId, contentValue), commit) =>
-          val githubContent = GithubContent(
-            formTemplateId,
-            contentValue,
-            blobSha,
-            CommitSha(commit.sha),
-            githubPath
-          )
-          logger.info(s"Adding ${filename.value} - ${githubContent.formTemplateId} to cache")
-          cache.put(filename, githubContent)
+        EitherT(permits.withPermit(githubService.retrieveFormTemplate(filename, blobSha, githubPath).value)).map {
+          case (formTemplateId, contentValue) =>
+            val commit = commits(githubPath)
+            val githubContent = GithubContent(
+              formTemplateId,
+              contentValue,
+              blobSha,
+              CommitSha(commit.sha),
+              githubPath
+            )
+            logger.info(s"Adding ${filename.value} - ${githubContent.formTemplateId} to cache")
+            cache.put(filename, githubContent)
         }
       }
     }
