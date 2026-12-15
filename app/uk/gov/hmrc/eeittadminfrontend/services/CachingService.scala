@@ -17,7 +17,8 @@
 package uk.gov.hmrc.eeittadminfrontend.services
 
 import cats.data.{ EitherT, NonEmptyList }
-import cats.effect.IO
+import cats.effect.{ ContextShift, IO }
+import cats.effect.concurrent.Semaphore
 import cats.syntax.all._
 import github4s.domain.{ Commit, Content }
 import java.util.concurrent.atomic.{ AtomicInteger }
@@ -26,6 +27,7 @@ import javax.inject.Inject
 import org.slf4j.{ Logger, LoggerFactory }
 import uk.gov.hmrc.eeittadminfrontend.deployment.{ BlobSha, CommitSha, Filename, GithubContent, GithubPath }
 import scala.collection.concurrent.TrieMap
+import scala.concurrent.ExecutionContext
 
 sealed trait CacheStatus
 
@@ -40,7 +42,11 @@ object RefreshCache {
   case class Progress(progress: Int, total: Int, commit: Option[Commit])
 }
 
-class CachingService @Inject() (githubService: GithubService) {
+class CachingService @Inject() (githubService: GithubService)(implicit ec: ExecutionContext) {
+
+  // Without a ContextShift, parTraverse on EitherT[IO, ...] silently runs sequentially.
+  private implicit val contextShift: ContextShift[IO] = IO.contextShift(ec)
+  private val maxConcurrentDownloads = 16L
 
   private val logger: Logger = LoggerFactory.getLogger(getClass)
 
@@ -71,23 +77,25 @@ class CachingService @Inject() (githubService: GithubService) {
     cache.clear()
     numberOfTemplates.set(githubTemplates.size)
     countDownLatch.countDown()
-    githubTemplates.parTraverse { githubTemplate =>
-      val filename = Filename(githubTemplate.name)
-      val githubPath = GithubPath(githubTemplate.path)
-      val blobSha = BlobSha(githubTemplate.sha)
-      (
-        githubService.retrieveFormTemplate(filename, blobSha, githubPath),
-        githubService.getCommitByPath(githubPath)
-      ).parMapN { case ((formTemplateId, contentValue), commit) =>
-        val githubContent = GithubContent(
-          formTemplateId,
-          contentValue,
-          blobSha,
-          CommitSha(commit.sha),
-          githubPath
-        )
-        logger.info(s"Adding ${filename.value} - ${githubContent.formTemplateId} to cache")
-        cache.put(filename, githubContent)
+    EitherT.liftF[IO, String, Semaphore[IO]](Semaphore[IO](maxConcurrentDownloads)).flatMap { permits =>
+      githubTemplates.parTraverse { githubTemplate =>
+        val filename = Filename(githubTemplate.name)
+        val githubPath = GithubPath(githubTemplate.path)
+        val blobSha = BlobSha(githubTemplate.sha)
+        (
+          EitherT(permits.withPermit(githubService.retrieveFormTemplate(filename, blobSha, githubPath).value)),
+          githubService.getCommitByPath(githubPath)
+        ).parMapN { case ((formTemplateId, contentValue), commit) =>
+          val githubContent = GithubContent(
+            formTemplateId,
+            contentValue,
+            blobSha,
+            CommitSha(commit.sha),
+            githubPath
+          )
+          logger.info(s"Adding ${filename.value} - ${githubContent.formTemplateId} to cache")
+          cache.put(filename, githubContent)
+        }
       }
     }
   }

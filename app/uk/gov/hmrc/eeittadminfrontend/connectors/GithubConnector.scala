@@ -48,7 +48,7 @@ class GithubConnector @Inject() (authorization: Authorization, proxyProvider: Pr
 
   implicit val cs: ContextShift[IO] = IO.contextShift(ec)
   val httpClient: Client[IO] = {
-    val blockingPool = Executors.newFixedThreadPool(5)
+    val blockingPool = Executors.newFixedThreadPool(16)
     val blocker = Blocker.liftExecutorService(blockingPool)
     val cb = JavaNetClientBuilder[IO](blocker)
 
