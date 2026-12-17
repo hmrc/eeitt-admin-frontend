@@ -123,10 +123,9 @@ class GithubConnector @Inject() (authorization: Authorization, proxyProvider: Pr
       (response1.result, response2.result) match {
         case (Right(result1), Right(result2)) =>
           GHResponse(Right(result1.concat(result2.toList)), response1.statusCode, response1.headers)
-        case (Right(_), Left(error2)) if isRateLimited(error2, response2) =>
+        // Every folder must be listed, a missing folder or any other failure fails the whole listing.
+        case (Right(_), Left(error2)) =>
           GHResponse(Left(error2), response2.statusCode, response2.headers)
-        case (Right(_), Left(_)) => // 2. folder is empty
-          response1
         case (Left(error1), _) =>
           GHResponse(Left(error1), response1.statusCode, response1.headers)
       }
@@ -161,9 +160,6 @@ class GithubConnector @Inject() (authorization: Authorization, proxyProvider: Pr
         case Left(e)  => ghError(s"Cannot download blob $sha", e, response)
       }
     }
-
-  private def isRateLimited(error: GHError, response: GHResponse[_]): Boolean =
-    GithubRateLimit.message(response.statusCode, response.headers, error.getMessage).isDefined
 
   private def ghError[A](context: String, error: GHError, response: GHResponse[_]): Either[String, A] =
     GithubRateLimit
