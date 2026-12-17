@@ -17,6 +17,7 @@
 package uk.gov.hmrc.eeittadminfrontend.connectors
 
 import cats.data.NonEmptyList
+import cats.syntax.either._
 import cats.effect.{ Blocker, ContextShift, IO }
 import github4s.{ GHError, GHResponse, Github }
 import github4s.Decoders._
@@ -48,7 +49,7 @@ class GithubConnector @Inject() (authorization: Authorization, proxyProvider: Pr
 
   implicit val cs: ContextShift[IO] = IO.contextShift(ec)
   val httpClient: Client[IO] = {
-    val blockingPool = Executors.newFixedThreadPool(5)
+    val blockingPool = Executors.newFixedThreadPool(16)
     val blocker = Blocker.liftExecutorService(blockingPool)
     val cb = JavaNetClientBuilder[IO](blocker)
 
@@ -62,7 +63,7 @@ class GithubConnector @Inject() (authorization: Authorization, proxyProvider: Pr
       response.result match {
         case Right(r) => Right(r.head)
         case Left(e) =>
-          logError(s"Error when fetching last commit: ${e.getMessage}", e)
+          ghError("Error when fetching last commit", e, response)
       }
     }
 
@@ -71,7 +72,7 @@ class GithubConnector @Inject() (authorization: Authorization, proxyProvider: Pr
       response.result match {
         case Right(r) => Right(r)
         case Left(e) =>
-          logError(s"Error when fetching commit ${commitSha.value}: ${e.getMessage}", e)
+          ghError(s"Error when fetching commit ${commitSha.value}", e, response)
       }
     }
 
@@ -83,16 +84,29 @@ class GithubConnector @Inject() (authorization: Authorization, proxyProvider: Pr
       path = s"repos/$repoOwner/$repoName/commits"
     ).withQueryParam("path", asPath(githubPath))
 
+    val request = Request[IO]()
+      .withUri(uri)
+      .withHeaders(List(Header("Authorization", s"Bearer ${authorization.accessToken}")): _*)
+
     httpClient
-      .expect[List[Commit]](
-        Request[IO]()
-          .withUri(uri)
-          .withHeaders(List(Header("Authorization", s"Bearer ${authorization.accessToken}")): _*)
-      )
+      .run(request)
+      .use { response =>
+        if (response.status.isSuccess)
+          response.as[List[Commit]].map(_.asRight[String])
+        else
+          response.bodyText.compile.string.map { body =>
+            val headers = response.headers.toList.map(h => h.name.value -> h.value).toMap
+            GithubRateLimit
+              .message(response.status.code, headers, body)
+              .getOrElse(s"Failed to query commits $uri because of unexpected status ${response.status}")
+              .asLeft[List[Commit]]
+          }
+      }
       .attempt
       .map {
-        case Right(commit :: _) => Right(commit)
-        case Right(Nil)         => logError(s"No commit found for $githubPath")
+        case Right(Right(commit :: _)) => Right(commit)
+        case Right(Right(Nil))         => logError(s"No commit found for $githubPath")
+        case Right(Left(error))        => logError(error)
         case Left(e) =>
           logError(s"Failed to query commits $uri because ${e.getMessage} ", e)
       }
@@ -109,8 +123,9 @@ class GithubConnector @Inject() (authorization: Authorization, proxyProvider: Pr
       (response1.result, response2.result) match {
         case (Right(result1), Right(result2)) =>
           GHResponse(Right(result1.concat(result2.toList)), response1.statusCode, response1.headers)
-        case (Right(_), Left(_)) => // 2. folder is empty
-          response1
+        // Every folder must be listed, a missing folder or any other failure fails the whole listing.
+        case (Right(_), Left(error2)) =>
+          GHResponse(Left(error2), response2.statusCode, response2.headers)
         case (Left(error1), _) =>
           GHResponse(Left(error1), response1.statusCode, response1.headers)
       }
@@ -133,7 +148,7 @@ class GithubConnector @Inject() (authorization: Authorization, proxyProvider: Pr
           val maybeJsons: Option[NonEmptyList[Content]] = NonEmptyList.fromList(jsonFiles)
           maybeJsons.fold(logError[NonEmptyList[Content]]("No json/hbs file found."))(Right(_))
         case Left(e) =>
-          logError(s"Templates search failed because ${e.getMessage}", e)
+          ghError("Templates search failed", e, response)
       }
     }
   }
@@ -142,9 +157,16 @@ class GithubConnector @Inject() (authorization: Authorization, proxyProvider: Pr
     gh.gitData.getBlob(repoOwner, repoName, sha.value).map { response =>
       response.result match {
         case Right(r) => Right(r)
-        case Left(e)  => logError(s"Cannot download blob $sha: ${e.getMessage}", e)
+        case Left(e)  => ghError(s"Cannot download blob $sha", e, response)
       }
     }
+
+  private def ghError[A](context: String, error: GHError, response: GHResponse[_]): Either[String, A] =
+    GithubRateLimit
+      .message(response.statusCode, response.headers, error.getMessage)
+      .fold(logError[A](s"$context: ${error.getMessage}", error))(rateLimit =>
+        logError(s"$rateLimit ($context)", error)
+      )
 
   private def logError[A](errorMessage: String, e: Throwable): Either[String, A] = {
     logger.error(errorMessage, e)

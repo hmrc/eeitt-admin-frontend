@@ -59,10 +59,15 @@
     <p class="govuk-body">Github templates cache has not yet been initialized.</p>
 }
 
-@failed() = {
-    <p class="govuk-body">
-    Github templates cache refresh has failed. Most probably new commit has been merged while refresh has been in progress.
-    </p>
+@failed(reason: String) = {
+    <div class="govuk-error-summary" data-module="govuk-error-summary">
+        <div role="alert">
+            <h2 class="govuk-error-summary__title">Github templates cache refresh has failed</h2>
+            <div class="govuk-error-summary__body">
+                <p class="govuk-body">@reason</p>
+            </div>
+        </div>
+    </div>
 }
 
 @inProgress(progress: Int, total: Int, message: Html) = {
@@ -88,7 +93,7 @@
 @{cacheStatus match {
         case CacheStatus.Refreshed(commit) => ready(commitInfo(commit))
         case CacheStatus.Uninitialized => refreshCache(uninitialized())
-        case CacheStatus.Failed => refreshCache(failed())
+        case CacheStatus.Failed(reason) => refreshCache(failed(reason))
         case CacheStatus.RefreshInProgress(progress, total, Some(commit)) => inProgress(progress, total, commitInfo(commit))
         case CacheStatus.RefreshInProgress(progress, total, None) => inProgress(progress, total, noCommitWhileInProgress())
     }

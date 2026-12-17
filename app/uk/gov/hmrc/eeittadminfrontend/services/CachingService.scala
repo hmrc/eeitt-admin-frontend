@@ -17,7 +17,8 @@
 package uk.gov.hmrc.eeittadminfrontend.services
 
 import cats.data.{ EitherT, NonEmptyList }
-import cats.effect.IO
+import cats.effect.{ ContextShift, IO }
+import cats.effect.concurrent.Semaphore
 import cats.syntax.all._
 import github4s.domain.{ Commit, Content }
 import java.util.concurrent.atomic.{ AtomicInteger }
@@ -26,12 +27,14 @@ import javax.inject.Inject
 import org.slf4j.{ Logger, LoggerFactory }
 import uk.gov.hmrc.eeittadminfrontend.deployment.{ BlobSha, CommitSha, Filename, GithubContent, GithubPath }
 import scala.collection.concurrent.TrieMap
+import scala.concurrent.ExecutionContext
 
 sealed trait CacheStatus
 
 object CacheStatus {
+  val commitChangedMessage = "A new commit has been merged while the refresh was in progress."
   case object Uninitialized extends CacheStatus
-  case object Failed extends CacheStatus
+  case class Failed(reason: String) extends CacheStatus
   case class Refreshed(commit: Commit) extends CacheStatus
   case class RefreshInProgress(progress: Int, total: Int, commit: Option[Commit]) extends CacheStatus
 }
@@ -40,7 +43,11 @@ object RefreshCache {
   case class Progress(progress: Int, total: Int, commit: Option[Commit])
 }
 
-class CachingService @Inject() (githubService: GithubService) {
+class CachingService @Inject() (githubService: GithubService)(implicit ec: ExecutionContext) {
+
+  // Without a ContextShift, parTraverse on EitherT[IO, ...] silently runs sequentially.
+  private implicit val contextShift: ContextShift[IO] = IO.contextShift(ec)
+  private val maxConcurrentDownloads = 16L
 
   private val logger: Logger = LoggerFactory.getLogger(getClass)
 
@@ -50,15 +57,19 @@ class CachingService @Inject() (githubService: GithubService) {
 
   private var refreshCommit: Option[Commit] = None
 
+  @volatile private var lastError: Option[String] = None
+
   def githubContents: List[(Filename, GithubContent)] = cache.toList
 
   def githubContent(filename: Filename): Option[GithubContent] = cache.get(filename)
 
   def cacheStatus: CacheStatus =
     if (numberOfTemplates.get == 0)
-      CacheStatus.Uninitialized
+      lastError.fold[CacheStatus](CacheStatus.Uninitialized)(CacheStatus.Failed(_))
     else if (cache.size == numberOfTemplates.get)
-      refreshCommit.fold[CacheStatus](CacheStatus.Failed)(commit => CacheStatus.Refreshed(commit))
+      refreshCommit.fold[CacheStatus](CacheStatus.Failed(lastError.getOrElse(CacheStatus.commitChangedMessage)))(
+        commit => CacheStatus.Refreshed(commit)
+      )
     else
       CacheStatus.RefreshInProgress(cache.size, numberOfTemplates.get, refreshCommit)
 
@@ -71,30 +82,43 @@ class CachingService @Inject() (githubService: GithubService) {
     cache.clear()
     numberOfTemplates.set(githubTemplates.size)
     countDownLatch.countDown()
-    githubTemplates.parTraverse { githubTemplate =>
-      val filename = Filename(githubTemplate.name)
-      val githubPath = GithubPath(githubTemplate.path)
-      val blobSha = BlobSha(githubTemplate.sha)
-      (
-        githubService.retrieveFormTemplate(filename, blobSha, githubPath),
-        githubService.getCommitByPath(githubPath)
-      ).parMapN { case ((formTemplateId, contentValue), commit) =>
-        val githubContent = GithubContent(
-          formTemplateId,
-          contentValue,
-          blobSha,
-          CommitSha(commit.sha),
-          githubPath
-        )
-        logger.info(s"Adding ${filename.value} - ${githubContent.formTemplateId} to cache")
-        cache.put(filename, githubContent)
+
+    // The commit is looked up by directory (trait GithubPath has only 3 values), so one call serves all templates in it.
+    val commitsByPath: EitherT[IO, String, Map[GithubPath, Commit]] =
+      githubTemplates.toList
+        .map(template => GithubPath(template.path))
+        .distinct
+        .parTraverse(path => githubService.getCommitByPath(path).map(path -> _))
+        .map(_.toMap)
+
+    val downloads: EitherT[IO, String, Semaphore[IO]] = EitherT.liftF(Semaphore[IO](maxConcurrentDownloads))
+
+    (commitsByPath, downloads).tupled.flatMap { case (commits, permits) =>
+      githubTemplates.parTraverse { githubTemplate =>
+        val filename = Filename(githubTemplate.name)
+        val githubPath = GithubPath(githubTemplate.path)
+        val blobSha = BlobSha(githubTemplate.sha)
+        EitherT(permits.withPermit(githubService.retrieveFormTemplate(filename, blobSha, githubPath).value)).map {
+          case (formTemplateId, contentValue) =>
+            val commit = commits(githubPath)
+            val githubContent = GithubContent(
+              formTemplateId,
+              contentValue,
+              blobSha,
+              CommitSha(commit.sha),
+              githubPath
+            )
+            logger.info(s"Adding ${filename.value} - ${githubContent.formTemplateId} to cache")
+            cache.put(filename, githubContent)
+        }
       }
     }
   }
 
   def refreshCache: RefreshCache.Progress = cacheStatus match {
     case CacheStatus.RefreshInProgress(progress, total, commit) => RefreshCache.Progress(progress, total, commit)
-    case CacheStatus.Refreshed(_) | CacheStatus.Uninitialized | CacheStatus.Failed =>
+    case CacheStatus.Refreshed(_) | CacheStatus.Uninitialized | CacheStatus.Failed(_) =>
+      lastError = None
       val shutdownLatch = new CountDownLatch(1)
 
       val populateCache: EitherT[IO, String, Unit] = for {
@@ -111,6 +135,7 @@ class CachingService @Inject() (githubService: GithubService) {
         .fold(
           error => {
             refreshCommit = None
+            lastError = Some(error)
             numberOfTemplates.set(0)
             shutdownLatch.countDown()
             logger.error(s"Problem when populating cache: $error")
@@ -120,6 +145,7 @@ class CachingService @Inject() (githubService: GithubService) {
         .unsafeRunAsync {
           case Left(error) =>
             refreshCommit = None
+            lastError = Some(Option(error.getMessage).getOrElse(error.toString))
             numberOfTemplates.set(0)
             shutdownLatch.countDown()
             logger.error(s"[unsafeRunAsync] Problem when populating cache: ${error.getMessage}", error)
