@@ -35,6 +35,10 @@
 @fileLabel(subDirectory: Option[String], fileName: String) = {
     @DmsMetadataFileMatch.displayName(subDirectory, fileName)
 }
+@value(v: Option[String]) = @{ v.getOrElse("(none)") }
+@change(before: Option[String], after: Option[String]) = {
+    @if(before == after) { @value(before) } else { <s>@value(before)</s> &rarr; <strong>@value(after)</strong> }
+}
 @envelopeLink(envelopeId: String) = {
     <a class="govuk-link" href="@uk.gov.hmrc.eeittadminfrontend.controllers.routes.EnvelopeController.envelopeOptions(uk.gov.hmrc.eeittadminfrontend.models.fileupload.EnvelopeId(envelopeId))" target="_blank">@envelopeId</a>
 }
@@ -99,11 +103,17 @@
         @if(failureCount > 0) {
             <p class="govuk-body"><a class="govuk-link" href="#" id="showFailedOnly">Show failed only</a></p>
         }
+        <p class="govuk-body">
+            For updated envelopes, values are shown as <s>before</s> &rarr; <strong>after</strong>.
+            For failed envelopes, the values shown are those found when they were reviewed.
+        </p>
         <table class="govuk-table">
             <thead class="govuk-table__head">
                 <tr class="govuk-table__row">
                     <th scope="col" class="govuk-table__header">Envelope ID</th>
-                    <th scope="col" class="govuk-table__header">Updated metadata file</th>
+                    <th scope="col" class="govuk-table__header">Metadata file</th>
+                    <th scope="col" class="govuk-table__header">form_id</th>
+                    <th scope="col" class="govuk-table__header">classification_type</th>
                     <th scope="col" class="govuk-table__header">New DMS work item</th>
                     <th scope="col" class="govuk-table__header">Status</th>
                 </tr>
@@ -112,7 +122,17 @@
             @for(r <- session.results) {
                 <tr class="govuk-table__row@if(r.error.isEmpty){ result-success}">
                     <td class="govuk-table__cell">@envelopeLink(r.envelopeId)</td>
-                    <td class="govuk-table__cell">@for(f <- r.updatedFiles) { <div>@fileLabel(f.subDirectory, f.fileName)</div> }</td>
+                    @if(r.updatedFiles.nonEmpty) {
+                        <td class="govuk-table__cell">@for(f <- r.updatedFiles) { <div>@fileLabel(f.subDirectory, f.fileName)</div> }</td>
+                        <td class="govuk-table__cell">@for(f <- r.updatedFiles) { <div>@change(f.formId, f.formIdAfter(bulkRequest))</div> }</td>
+                        <td class="govuk-table__cell">@for(f <- r.updatedFiles) { <div>@change(f.classificationType, f.classificationTypeAfter(bulkRequest))</div> }</td>
+                    } else {
+                        @defining(session.reviewedFiles(r.envelopeId)) { reviewed =>
+                            <td class="govuk-table__cell">@for(f <- reviewed) { <div>@fileLabel(f.subDirectory, f.fileName)</div> }</td>
+                            <td class="govuk-table__cell">@for(f <- reviewed) { <div>@value(f.formId)</div> }</td>
+                            <td class="govuk-table__cell">@for(f <- reviewed) { <div>@value(f.classificationType)</div> }</td>
+                        }
+                    }
                     <td class="govuk-table__cell">@for(id <- r.workItemIds) { <div>@id</div> }</td>
                     <td class="govuk-table__cell">
                         @r.error match {

@@ -116,6 +116,45 @@ class DmsMetadataBulkUpdateSessionSpec extends AnyWordSpecLike with Matchers {
     }
   }
 
+  "DmsMetadataFileMatch values after an update" should {
+    val criteria = DmsMetadataBulkUpdateCriteria(Nil, Nil, Some("GOOD"), None)
+    "use the recorded new values" in {
+      val f = DmsMetadataFileMatch("a", None, Some("BAD"), Some("Q"), matched = true, Some("NEW"), Some("Q2"))
+      f.formIdAfter(criteria) mustBe Some("NEW")
+      f.classificationTypeAfter(criteria) mustBe Some("Q2")
+    }
+    "fall back to the correct values for results saved before they were recorded" in {
+      val f = file("a", "BAD", matched = true)
+      f.formIdAfter(criteria) mustBe Some("GOOD")
+      f.classificationTypeAfter(criteria) mustBe Some("QUEUE")
+      f.copy(formId = None).formIdAfter(criteria) mustBe None
+    }
+    "read a result without the new values" in {
+      val json = Json.toJson(file("a", "BAD", matched = true)).as[play.api.libs.json.JsObject]
+      (json - "newFormId").as[DmsMetadataFileMatch] mustBe file("a", "BAD", matched = true)
+    }
+  }
+
+  "reviewedFiles" should {
+    "list an envelope's selected files with their reviewed values" in {
+      val session = DmsMetadataBulkUpdateSession(
+        _id = "id",
+        createdBy = "u",
+        createdAt = Instant.now,
+        lastUpdatedBy = "u",
+        lastUpdated = Instant.now,
+        uploadedFileName = None,
+        criteria = DmsMetadataBulkUpdateCriteria(Nil, Nil, None, None),
+        envelopeIds = List("e1", "e2"),
+        status = DmsMetadataBulkUpdateStatus.Submitted,
+        matches = previous,
+        selectedFiles = List(sel("e1", "b-metadata.xml", Some("p1")))
+      )
+      session.reviewedFiles("e1") mustBe List(previous.head.files(1))
+      session.reviewedFiles("e2") mustBe Nil
+    }
+  }
+
   "DmsMetadataFileMatch.displayName" should {
     "drop trailing - or _ from the sub directory prefix" in {
       DmsMetadataFileMatch.displayName(Some("abc-"), "x-metadata.xml") mustBe "abc/x-metadata.xml"

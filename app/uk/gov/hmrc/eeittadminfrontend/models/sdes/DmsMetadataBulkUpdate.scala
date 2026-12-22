@@ -62,13 +62,28 @@ object DmsMetadataBulkUpdateSessionAction {
   implicit val format: OFormat[DmsMetadataBulkUpdateSessionAction] = Json.format[DmsMetadataBulkUpdateSessionAction]
 }
 
+/** `formId` and `classificationType` are the file's values when it was read. For a file in an update result they are
+  * the values before the update, and `newFormId` and `newClassificationType` the values it was updated to
+  */
 final case class DmsMetadataFileMatch(
   fileName: String,
   subDirectory: Option[String],
   formId: Option[String],
   classificationType: Option[String],
-  matched: Boolean
-)
+  matched: Boolean,
+  newFormId: Option[String] = None,
+  newClassificationType: Option[String] = None
+) {
+
+  /** Results saved before the new values were recorded fall back to the correct values of the bulk update, which only
+    * replaced attributes that were present in the file
+    */
+  def formIdAfter(criteria: DmsMetadataBulkUpdateCriteria): Option[String] =
+    newFormId.orElse(DmsMetadataFileMatch.updated(formId, criteria.correctFormId))
+
+  def classificationTypeAfter(criteria: DmsMetadataBulkUpdateCriteria): Option[String] =
+    newClassificationType.orElse(DmsMetadataFileMatch.updated(classificationType, criteria.correctClassificationType))
+}
 
 object DmsMetadataFileMatch {
   implicit val format: OFormat[DmsMetadataFileMatch] = Json.format[DmsMetadataFileMatch]
@@ -76,6 +91,9 @@ object DmsMetadataFileMatch {
   /** For display only - trailing '-' or '_' separators are dropped from the sub directory prefix */
   def displayName(subDirectory: Option[String], fileName: String): String =
     subDirectory.map(_.replaceAll("[-_]+$", "")).filter(_.nonEmpty).fold(fileName)(d => s"$d/$fileName")
+
+  private def updated(before: Option[String], correct: Option[String]): Option[String] =
+    before.map(value => correct.map(_.trim).filter(_.nonEmpty).getOrElse(value))
 }
 
 final case class DmsMetadataEnvelopeMatch(

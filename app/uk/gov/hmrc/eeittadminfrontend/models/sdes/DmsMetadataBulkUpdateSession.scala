@@ -115,6 +115,10 @@ final case class DmsMetadataBulkUpdateSession(
   def isSelected(envelopeId: String, file: DmsMetadataFileMatch): Boolean =
     selectedFileSet(DmsMetadataFileSelection(envelopeId, file.fileName, file.subDirectory))
   private lazy val selectedFileSet: Set[DmsMetadataFileSelection] = selectedFiles.toSet
+
+  /** The selected files of an envelope, with their values when they were reviewed */
+  def reviewedFiles(envelopeId: String): List[DmsMetadataFileMatch] =
+    matches.filter(_.envelopeId == envelopeId).flatMap(_.files.filter(isSelected(envelopeId, _)))
   def allFiles: List[DmsMetadataFileSelection] =
     matches.flatMap(m => m.files.map(f => DmsMetadataFileSelection(m.envelopeId, f.fileName, f.subDirectory)))
   def isStalled(now: Instant): Boolean = {
