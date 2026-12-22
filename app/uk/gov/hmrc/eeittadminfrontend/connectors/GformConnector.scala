@@ -28,7 +28,7 @@ import uk.gov.hmrc.eeittadminfrontend.models.sdes._
 import uk.gov.hmrc.eeittadminfrontend.models._
 import uk.gov.hmrc.eeittadminfrontend.translation.{ TranslationAuditId, TranslationAuditOverview }
 import uk.gov.hmrc.http.HttpReads.Implicits._
-import uk.gov.hmrc.http.client.HttpClientV2
+import uk.gov.hmrc.http.client.{ HttpClientV2, RequestBuilder }
 import uk.gov.hmrc.http._
 import uk.gov.hmrc.play.bootstrap.config.ServicesConfig
 
@@ -268,6 +268,101 @@ class GformConnector @Inject() (wsHttp: HttpClientV2, sc: ServicesConfig) {
       }
 
   private def responseJson(response: HttpResponse): JsValue = Try(response.json).getOrElse(JsNull)
+
+  private val bulkUpdateSessionsUrl = s"$gformUrl/sdes/dms-metadata/bulk-update/sessions"
+
+  def createBulkUpdateSession(create: DmsMetadataBulkUpdateSessionCreate)(implicit
+    hc: HeaderCarrier,
+    ec: ExecutionContext
+  ): Future[Either[String, String]] =
+    callBulkUpdateSessions(
+      wsHttp.post(url"$bulkUpdateSessionsUrl").withBody(Json.toJson(create)),
+      "create bulk update session"
+    ) {
+      case response if response.status == 201 => parseBulkUpdateResponse(response, (__ \ "_id").read[String])
+    }
+
+  def listBulkUpdateSessions(limit: Int)(implicit
+    hc: HeaderCarrier,
+    ec: ExecutionContext
+  ): Future[Either[String, List[DmsMetadataBulkUpdateSessionSummary]]] =
+    callBulkUpdateSessions(wsHttp.get(url"$bulkUpdateSessionsUrl?limit=$limit"), "list bulk update sessions") {
+      case response if response.status == 200 =>
+        parseBulkUpdateResponse(response, implicitly[Reads[List[DmsMetadataBulkUpdateSessionSummary]]])
+    }
+
+  def getBulkUpdateSession(sessionId: String)(implicit
+    hc: HeaderCarrier,
+    ec: ExecutionContext
+  ): Future[Either[String, Option[DmsMetadataBulkUpdateSession]]] =
+    callBulkUpdateSessions(
+      wsHttp.get(url"$bulkUpdateSessionsUrl/$sessionId"),
+      s"get bulk update session $sessionId"
+    ) {
+      case response if response.status == 200 =>
+        parseBulkUpdateResponse(response, implicitly[Reads[DmsMetadataBulkUpdateSession]]).map(Some(_))
+      case response if response.status == 404 => Right(None)
+    }
+
+  /** Applies an action (selection, check, cancel, submit or resume) to a session. Returns false if the session was
+    * not in a state that allowed it, e.g. it had already been submitted or cancelled
+    */
+  def bulkUpdateSessionAction(sessionId: String, action: String, body: DmsMetadataBulkUpdateSessionAction)(implicit
+    hc: HeaderCarrier,
+    ec: ExecutionContext
+  ): Future[Either[String, Boolean]] =
+    callBulkUpdateSessions(
+      wsHttp.post(url"$bulkUpdateSessionsUrl/$sessionId/$action").withBody(Json.toJson(body)),
+      s"$action bulk update session $sessionId"
+    ) {
+      case response if response.status == 204 => Right(true)
+      case response if response.status == 409 =>
+        logger.warn(s"Unable to $action bulk update session $sessionId: ${response.body}")
+        Right(false)
+    }
+
+  /** Only cancelled sessions can be deleted. Returns false if the session was not deleted */
+  def deleteBulkUpdateSession(sessionId: String, user: String)(implicit
+    hc: HeaderCarrier,
+    ec: ExecutionContext
+  ): Future[Either[String, Boolean]] =
+    callBulkUpdateSessions(
+      wsHttp.delete(url"$bulkUpdateSessionsUrl/$sessionId?user=$user"),
+      s"delete bulk update session $sessionId"
+    ) {
+      case response if response.status == 204 => Right(true)
+      case response if response.status == 409 => Right(false)
+    }
+
+  private def parseBulkUpdateResponse[A](response: HttpResponse, reads: Reads[A]): Either[String, A] =
+    responseJson(response).validate[A](reads) match {
+      case JsSuccess(a, _) => Right(a)
+      case JsError(errors) =>
+        val msg = s"Unable to parse bulk update session response: $errors"
+        logger.error(msg)
+        Left(msg)
+    }
+
+  private def callBulkUpdateSessions[A](request: RequestBuilder, description: String)(
+    handle: PartialFunction[HttpResponse, Either[String, A]]
+  )(implicit ec: ExecutionContext): Future[Either[String, A]] =
+    request
+      .execute[HttpResponse]
+      .map { response =>
+        handle.applyOrElse(
+          response,
+          (r: HttpResponse) => {
+            val msg = s"Unable to $description, status = ${r.status}, body = '${r.body}'"
+            logger.error(msg)
+            Left(msg)
+          }
+        )
+      }
+      .recover { case ex =>
+        val msg = s"Unknown problem when trying to $description, exception: ${ex.getMessage}"
+        logger.error(msg, ex)
+        Left(msg)
+      }
 
   def notifySDES(correlationId: CorrelationId)(implicit hc: HeaderCarrier, ec: ExecutionContext): Future[HttpResponse] =
     wsHttp

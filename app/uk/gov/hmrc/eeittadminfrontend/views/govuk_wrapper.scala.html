@@ -164,6 +164,11 @@
                 href = s"${uk.gov.hmrc.eeittadminfrontend.controllers.routes.DataAccessController.dataAccess(0).path}",
                 content = Text("Data Access"),
                 active = if (tab == "data-access") true else false
+            ),
+            ServiceNavigationItem(
+                href = s"${uk.gov.hmrc.eeittadminfrontend.controllers.routes.RemediationController.remediation().path}",
+                content = Text("Remediation"),
+                active = if (tab == "remediation") true else false
             )
         )
     )

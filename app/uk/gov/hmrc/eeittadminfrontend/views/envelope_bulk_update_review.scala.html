@@ -1,0 +1,253 @@
+@*
+ * Copyright 2026 HM Revenue & Customs
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ *@
+
+@import uk.gov.hmrc.eeittadminfrontend.models.sdes.{ DmsMetadataBulkUpdateSession, DmsMetadataFileMatch }
+@import uk.gov.hmrc.eeittadminfrontend.utils.DateUtils
+@import uk.gov.hmrc.govukfrontend.views.html.components._
+
+@this(
+  main_template: main_template,
+  formWithCSRF: FormWithCSRF,
+  govukButton: GovukButton,
+  govukSummaryList: GovukSummaryList
+)
+
+@(session: DmsMetadataBulkUpdateSession, page: Int)(implicit request : Request[_], messages: Messages)
+
+@bulkRequest = @{ session.criteria }
+@pageMatches = @{ session.reviewPage(page) }
+@pageCount = @{ session.reviewPageCount }
+@firstEnvelope = @{ page * DmsMetadataBulkUpdateSession.reviewPageSize }
+@fileRows = @{ pageMatches.flatMap(m => m.files.map(f => (m.envelopeId, f))).zipWithIndex }
+@errors = @{ session.matches.filter(_.error.isDefined) }
+@pageErrors = @{ pageMatches.filter(_.error.isDefined) }
+@pageFiles = @{ fileRows.map { case ((envelopeId, f), _) => uk.gov.hmrc.eeittadminfrontend.models.sdes.DmsMetadataFileSelection(envelopeId, f.fileName, f.subDirectory) }.toSet }
+@selectedElsewhere = @{ session.selectedFiles.count(f => !pageFiles(f)) }
+
+@linkButton(action: String, label: String, ariaLabel: String = "") = {
+    <button type="submit" name="action" value="@action" class="govuk-link bulk-update-link-button"@if(ariaLabel.nonEmpty){ aria-label="@ariaLabel"}>@label</button>
+}
+
+@arrowButton(action: String, label: String, rel: String) = {
+    <button type="submit" name="action" value="@action" class="govuk-link govuk-pagination__link bulk-update-link-button">
+        @if(rel == "prev") {
+            <svg class="govuk-pagination__icon govuk-pagination__icon--prev" xmlns="http://www.w3.org/2000/svg" height="13" width="15" aria-hidden="true" focusable="false" viewBox="0 0 15 13">
+                <path d="m6.5938-0.0078125-6.7266 6.7266 6.7441 6.4062 1.377-1.449-4.1856-3.9768h12.896v-2h-12.984l4.2931-4.293-1.414-1.414z"></path>
+            </svg>
+        }
+        <span class="govuk-pagination__link-title">@label<span class="govuk-visually-hidden"> page</span></span>
+        @if(rel == "next") {
+            <svg class="govuk-pagination__icon govuk-pagination__icon--next" xmlns="http://www.w3.org/2000/svg" height="13" width="15" aria-hidden="true" focusable="false" viewBox="0 0 15 13">
+                <path d="m8.107-0.0078125-1.4136 1.414 4.2926 4.293h-12.986v2h12.896l-4.1855 3.9766 1.377 1.4492 6.7441-6.4062-6.7246-6.7266z"></path>
+            </svg>
+        }
+    </button>
+}
+
+@pageNavigation(position: String) = {
+    @if(pageCount > 1) {
+        <nav class="govuk-pagination bulk-update-pagination" role="navigation" aria-label="Review pages (@position)">
+            @if(page > 0) {
+                <div class="govuk-pagination__prev">@arrowButton(s"page:${page - 1}", "Previous", "prev")</div>
+            }
+            <ul class="govuk-pagination__list">
+                @for(item <- DmsMetadataBulkUpdateSession.paginationItems(page, pageCount)) {
+                    @item match {
+                        case None => { <li class="govuk-pagination__item govuk-pagination__item--ellipsis">&ctdot;</li> }
+                        case Some(p) if p == page => { <li class="govuk-pagination__item govuk-pagination__item--current"><span class="govuk-pagination__link" aria-current="page">@(p + 1)</span></li> }
+                        case Some(p) => { <li class="govuk-pagination__item">@linkButton(s"page:$p", (p + 1).toString, s"Page ${p + 1}")</li> }
+                    }
+                }
+            </ul>
+            @if(page < pageCount - 1) {
+                <div class="govuk-pagination__next">@arrowButton(s"page:${page + 1}", "Next", "next")</div>
+            }
+        </nav>
+    }
+}
+
+@fileLabel(file: DmsMetadataFileMatch) = {
+    @DmsMetadataFileMatch.displayName(file.subDirectory, file.fileName)
+}
+
+@value(maybeValue: Option[String], incorrect: List[String]) = {
+    @maybeValue match {
+        case Some(v) if incorrect.contains(v) => { <strong class="govuk-!-font-weight-bold" style="color: #d4351c">@v</strong> }
+        case Some(v) => { @v }
+        case None => { <span class="govuk-hint">not present</span> }
+    }
+}
+
+@envelopeLink(envelopeId: String) = {
+    <a class="govuk-link" href="@uk.gov.hmrc.eeittadminfrontend.controllers.routes.EnvelopeController.envelopeOptions(uk.gov.hmrc.eeittadminfrontend.models.fileupload.EnvelopeId(envelopeId))" target="_blank">@envelopeId</a>
+}
+
+@actionButton(action: String, label: String, classes: String) = {
+    @govukButton(Button(
+        name = Some("action"),
+        value = Some(action),
+        classes = classes,
+        attributes = Map("id" -> s"action-$action"),
+        preventDoubleClick = Some(true),
+        content = Text(label)
+    ))
+}
+
+@main_template(title = "Bulk update queue and resend - review", tab = "remediation", backLink = Some(uk.gov.hmrc.eeittadminfrontend.controllers.routes.EnvelopeBulkUpdateController.sessions().url)) {
+
+<style>
+    .bulk-update-link-button { background: none; border: 0; padding: 0; margin: 0; cursor: pointer; font: inherit; line-height: inherit; text-decoration: underline; color: #1d70b8; }
+    .bulk-update-pagination .govuk-pagination__prev, .bulk-update-pagination .govuk-pagination__next { padding-left: 15px; padding-right: 15px; }
+    .bulk-update-pagination .govuk-pagination__link.bulk-update-link-button { display: flex; align-items: center; justify-content: center; text-decoration: none; }
+    .bulk-update-pagination .bulk-update-link-button, .bulk-update-pagination .bulk-update-link-button .govuk-pagination__link-title { text-decoration: none; }
+</style>
+    <span class="govuk-caption-l">Review session @session._id</span>
+    <h1 class="govuk-heading-l">Review metadata files to amend</h1>
+
+    @govukSummaryList(SummaryList(rows = Seq(
+        SummaryListRow(key = Key(content = Text("Created")), value = Value(content = Text(s"${DateUtils.formatInstant(session.createdAt)} by ${session.createdBy}"))),
+        SummaryListRow(key = Key(content = Text("Uploaded file")), value = Value(content = Text(session.uploadedFileName.getOrElse("-")))),
+        SummaryListRow(key = Key(content = Text("Envelopes last checked")), value = Value(content = Text(session.lastCheckedAt.fold("-")(DateUtils.formatInstant)))),
+        SummaryListRow(key = Key(content = Text("Incorrect form IDs")), value = Value(content = Text(if (bulkRequest.incorrectFormIds.isEmpty) "-" else bulkRequest.incorrectFormIds.mkString(", ")))),
+        SummaryListRow(key = Key(content = Text("Incorrect classification types")), value = Value(content = Text(if (bulkRequest.incorrectClassificationTypes.isEmpty) "-" else bulkRequest.incorrectClassificationTypes.mkString(", ")))),
+        SummaryListRow(key = Key(content = Text("New form ID")), value = Value(content = Text(bulkRequest.correctFormId.getOrElse("(unchanged)")))),
+        SummaryListRow(key = Key(content = Text("New classification type")), value = Value(content = Text(bulkRequest.correctClassificationType.getOrElse("(unchanged)"))))
+    )))
+
+    <p class="govuk-body">
+        @session.matches.size envelope(s) checked, containing @session.fileCount metadata file(s): <strong>@session.matchedFileCount matched</strong>,
+        @(session.fileCount - session.matchedFileCount) did not match (omitted by default). @errors.size envelope(s) could not be checked.
+        <strong>@session.selectedFiles.size file(s) currently selected</strong> across all pages.
+    </p>
+    <p class="govuk-body">
+        Each metadata file has its own row. Files that match are selected by default; files that do not match are omitted unless you
+        select them. Each selected file will be rewritten in object-store and a new DMS work item will be created to resend the
+        submission it belongs to.
+    </p>
+    <p class="govuk-body">
+        If you are coming back to this review later, re-check the envelopes first in case they have changed since they were last checked.
+    </p>
+    @if(pageCount > 1) {
+        <p class="govuk-body">
+            Envelopes are shown @DmsMetadataBulkUpdateSession.reviewPageSize per page. Your choices on this page are saved when you move to another page.
+        </p>
+    }
+
+    @formWithCSRF(action = uk.gov.hmrc.eeittadminfrontend.controllers.routes.EnvelopeBulkUpdateController.update(session._id), args = 'id -> "reviewForm") {
+
+        <input type="hidden" name="page" value="@page">
+
+        <p class="govuk-body">
+            This page:
+            <a href="#" class="govuk-link" id="selectAll">Select all</a> |
+            <a href="#" class="govuk-link" id="selectMatched">Select matched only</a> |
+            <a href="#" class="govuk-link" id="selectNone">Select none</a>
+        </p>
+        @if(pageCount > 1) {
+            <p class="govuk-body">
+                All pages:
+                @linkButton("select-all", "Select all", "Select all files on every page") |
+                @linkButton("select-matched", "Select matched only", "Select matched files only on every page") |
+                @linkButton("select-none", "Select none", "Select no files on any page")
+            </p>
+        }
+
+        <h2 class="govuk-heading-s" id="review-list">
+            Showing envelopes @(if (pageMatches.isEmpty) 0 else firstEnvelope + 1) to @(firstEnvelope + pageMatches.size) of @session.matches.size@if(pageCount > 1) { (page @(page + 1) of @pageCount)}
+        </h2>
+        @pageNavigation("top")
+
+        <table class="govuk-table">
+            <thead class="govuk-table__head">
+                <tr class="govuk-table__row">
+                    <th scope="col" class="govuk-table__header">Include</th>
+                    <th scope="col" class="govuk-table__header">Envelope ID</th>
+                    <th scope="col" class="govuk-table__header">Metadata file</th>
+                    <th scope="col" class="govuk-table__header">form_id</th>
+                    <th scope="col" class="govuk-table__header">classification_type</th>
+                    <th scope="col" class="govuk-table__header">Status</th>
+                </tr>
+            </thead>
+            <tbody class="govuk-table__body">
+            @for(((envelopeId, f), idx) <- fileRows) {
+                <tr class="govuk-table__row">
+                    <td class="govuk-table__cell">
+                        <input type="hidden" name="files[@idx].envelopeId" value="@envelopeId">
+                        <input type="hidden" name="files[@idx].fileName" value="@f.fileName">
+                        @f.subDirectory.map { d => <input type="hidden" name="files[@idx].subDirectory" value="@d"> }
+                        <div class="govuk-checkboxes govuk-checkboxes--small" data-module="govuk-checkboxes">
+                            <div class="govuk-checkboxes__item">
+                                <input class="govuk-checkboxes__input file-checkbox" id="file-@idx" name="files[@idx].selected" type="checkbox" value="true" data-matched="@f.matched" @if(session.isSelected(envelopeId, f)){checked}>
+                                <label class="govuk-label govuk-checkboxes__label" for="file-@idx"><span class="govuk-visually-hidden">Include @fileLabel(f) in envelope @envelopeId</span></label>
+                            </div>
+                        </div>
+                    </td>
+                    <td class="govuk-table__cell">@envelopeLink(envelopeId)</td>
+                    <td class="govuk-table__cell">@fileLabel(f)</td>
+                    <td class="govuk-table__cell">@value(f.formId, bulkRequest.incorrectFormIds)</td>
+                    <td class="govuk-table__cell">@value(f.classificationType, bulkRequest.incorrectClassificationTypes)</td>
+                    <td class="govuk-table__cell">
+                        @if(f.matched) { <strong class="govuk-tag govuk-tag--green">Match</strong> } else { <strong class="govuk-tag govuk-tag--grey">Omitted - no match</strong> }
+                    </td>
+                </tr>
+            }
+            @for(m <- pageErrors) {
+                <tr class="govuk-table__row">
+                    <td class="govuk-table__cell"></td>
+                    <td class="govuk-table__cell">@envelopeLink(m.envelopeId)</td>
+                    <td class="govuk-table__cell" colspan="3">@m.error</td>
+                    <td class="govuk-table__cell"><strong class="govuk-tag govuk-tag--red">Error</strong></td>
+                </tr>
+            }
+            </tbody>
+        </table>
+
+        @pageNavigation("bottom")
+
+        <div class="govuk-button-group">
+            @actionButton("confirm", "Confirm, update and resend", "")
+            @actionButton("save", "Save and come back later", "govuk-button--secondary")
+            @actionButton("refresh", "Re-check envelopes", "govuk-button--secondary")
+            @actionButton("cancel", "Cancel this bulk update", "govuk-button--warning")
+        </div>
+    }
+}
+<script type="text/javascript">
+    (function() {
+        const boxes = () => Array.from(document.querySelectorAll('.file-checkbox'));
+        const bind = (id, fn) => document.getElementById(id).addEventListener('click', function(e) {
+            e.preventDefault();
+            boxes().forEach(fn);
+        });
+        bind('selectAll', b => b.checked = true);
+        bind('selectNone', b => b.checked = false);
+        bind('selectMatched', b => b.checked = b.dataset.matched === 'true');
+        document.getElementById('reviewForm').addEventListener('submit', function(event) {
+            const action = event.submitter ? event.submitter.value : '';
+            const selected = @selectedElsewhere + boxes().filter(b => b.checked).length;
+            if (action === 'confirm') {
+                if (selected === 0) {
+                    alert('Select at least one metadata file to amend');
+                    event.preventDefault();
+                } else if (!confirm('Update ' + selected + ' metadata file(s) and resend to DMS?')) {
+                    event.preventDefault();
+                }
+            } else if (action === 'cancel' && !confirm('Cancel this bulk update? It cannot be resumed afterwards.')) {
+                event.preventDefault();
+            }
+        });
+    })();
+</script>

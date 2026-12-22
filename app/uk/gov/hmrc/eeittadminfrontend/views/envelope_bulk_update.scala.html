@@ -1,0 +1,108 @@
+@*
+ * Copyright 2026 HM Revenue & Customs
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ *@
+
+@import uk.gov.hmrc.eeittadminfrontend.models.sdes.DmsMetadataBulkUpdateFormData
+@import uk.gov.hmrc.govukfrontend.views.html.components._
+
+@this(
+  main_template: main_template,
+  formWithCSRF: FormWithCSRF,
+  govukButton: GovukButton,
+  govukInput: GovukInput,
+  govukTextarea: GovukTextarea,
+  govukFileUpload: GovukFileUpload,
+  govukErrorSummary: GovukErrorSummary
+)
+
+@(formData: DmsMetadataBulkUpdateFormData, errors: Map[String, String])(implicit request : Request[_], messages: Messages)
+
+@errorFor(key: String) = @{ errors.get(key).map(e => ErrorMessage(content = Text(e))) }
+
+@main_template(title = "Bulk update DMS queue names and resend - new", tab = "remediation", backLink = Some(uk.gov.hmrc.eeittadminfrontend.controllers.routes.EnvelopeBulkUpdateController.sessions().url)) {
+
+    @if(errors.nonEmpty) {
+        @govukErrorSummary(ErrorSummary(
+            title = Text("There is a problem"),
+            errorList = errors.toSeq.map { case (key, message) => ErrorLink(href = Some(s"#$key"), content = Text(message)) }
+        ))
+    }
+
+    <h1 class="govuk-heading-l">New bulk update</h1>
+    <p class="govuk-body">
+        Upload a list of envelope IDs and specify the incorrect and correct DMS form ID and/or classification type (queue name).
+        Each envelope's <code>-metadata.xml</code> file(s) will be checked against the incorrect values and you will be asked to
+        confirm which metadata files to amend before anything is changed. The review is saved, so you can come back to it later.
+    </p>
+
+    @formWithCSRF(action = uk.gov.hmrc.eeittadminfrontend.controllers.routes.EnvelopeBulkUpdateController.preview(), args = 'enctype -> "multipart/form-data") {
+
+        @govukFileUpload(FileUpload(
+            name = "envelopeIdsFile",
+            id = "envelopeIdsFile",
+            attributes = Map("accept" -> ".csv,.txt,text/csv,text/plain"),
+            hint = Some(Hint(content = Text("A CSV or text file containing envelope IDs (one per row or comma separated). Header rows and other columns are ignored. Maximum 2000 envelope IDs. Envelopes are checked in the background - refresh the page to see progress."))),
+            errorMessage = errorFor("envelopeIdsFile"),
+            label = Label(classes = "govuk-label--s", content = Text("Envelope IDs spreadsheet"))
+        ))
+
+        <h2 class="govuk-heading-m">Incorrect values</h2>
+
+        @govukTextarea(Textarea(
+            id = "incorrectFormIds",
+            name = "incorrectFormIds",
+            rows = 3,
+            value = Some(formData.incorrectFormIds).filter(_.nonEmpty),
+            hint = Some(Hint(content = Text("One or more form IDs, comma or new line separated"))),
+            errorMessage = errorFor("incorrectFormIds"),
+            label = Label(classes = "govuk-label--s", content = Text("Incorrect form IDs (form_id)"))
+        ))
+
+        @govukTextarea(Textarea(
+            id = "incorrectClassificationTypes",
+            name = "incorrectClassificationTypes",
+            rows = 3,
+            value = Some(formData.incorrectClassificationTypes).filter(_.nonEmpty),
+            hint = Some(Hint(content = Text("One or more classification types (queue names), comma or new line separated"))),
+            label = Label(classes = "govuk-label--s", content = Text("Incorrect classification types (classification_type)"))
+        ))
+
+        <h2 class="govuk-heading-m">Correct values</h2>
+
+        @govukInput(Input(
+            id = "correctFormId",
+            name = "correctFormId",
+            value = Some(formData.correctFormId).filter(_.nonEmpty),
+            autocomplete = Some("off"),
+            hint = Some(Hint(content = Text("Leave blank to keep the existing form_id"))),
+            errorMessage = errorFor("correctFormId"),
+            label = Label(classes = "govuk-label--s", content = Text("Correct form ID (form_id)"))
+        ))
+
+        @govukInput(Input(
+            id = "correctClassificationType",
+            name = "correctClassificationType",
+            value = Some(formData.correctClassificationType).filter(_.nonEmpty),
+            autocomplete = Some("off"),
+            hint = Some(Hint(content = Text("Leave blank to keep the existing classification_type"))),
+            label = Label(classes = "govuk-label--s", content = Text("Correct classification type (classification_type)"))
+        ))
+
+        @govukButton(Button(
+            preventDoubleClick = Some(true),
+            content = Text("Submit")
+        ))
+    }
+}

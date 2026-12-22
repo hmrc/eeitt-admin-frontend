@@ -1,0 +1,114 @@
+@*
+ * Copyright 2026 HM Revenue & Customs
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ *@
+
+@import uk.gov.hmrc.eeittadminfrontend.models.sdes.{ DmsMetadataBulkUpdateSessionSummary, DmsMetadataBulkUpdateStatus }
+@import uk.gov.hmrc.eeittadminfrontend.utils.DateUtils
+@import uk.gov.hmrc.govukfrontend.views.html.components._
+
+@this(
+  main_template: main_template,
+  formWithCSRF: FormWithCSRF,
+  govukButton: GovukButton
+)
+
+@(sessions: List[DmsMetadataBulkUpdateSessionSummary])(implicit request : Request[_], messages: Messages)
+
+@criteria(session: DmsMetadataBulkUpdateSessionSummary) = @{
+    val r = session.criteria
+    val formId = if (r.incorrectFormIds.isEmpty) None else Some(s"form_id ${r.incorrectFormIds.mkString(", ")} → ${r.correctFormId.getOrElse("(unchanged)")}")
+    val classification = if (r.incorrectClassificationTypes.isEmpty) None else Some(s"classification_type ${r.incorrectClassificationTypes.mkString(", ")} → ${r.correctClassificationType.getOrElse("(unchanged)")}")
+    val newOnly = List(
+      r.correctFormId.filter(_ => r.incorrectFormIds.isEmpty).map(v => s"new form_id $v"),
+      r.correctClassificationType.filter(_ => r.incorrectClassificationTypes.isEmpty).map(v => s"new classification_type $v")
+    ).flatten
+    (List(formId, classification).flatten ++ newOnly)
+}
+
+@main_template(title = "Bulk update queue and resend", tab = "remediation", backLink = Some(uk.gov.hmrc.eeittadminfrontend.controllers.routes.RemediationController.remediation().url)) {
+
+    <h1 class="govuk-heading-l">Bulk update queue and resend</h1>
+    <p class="govuk-body">
+        Correct the DMS form ID and/or classification type (queue name) in envelope metadata and resend the submissions.
+        Each bulk update is saved as a review session, so an in-review session can be continued later.
+    </p>
+
+    @govukButton(Button(
+        href = Some(uk.gov.hmrc.eeittadminfrontend.controllers.routes.EnvelopeBulkUpdateController.newBulkUpdate().url),
+        content = Text("Start a new bulk update"),
+        isStartButton = true
+    ))
+
+    <h2 class="govuk-heading-m">Previous review sessions</h2>
+
+    @if(sessions.isEmpty) {
+        <p class="govuk-body">There are no previous review sessions.</p>
+    } else {
+        <table class="govuk-table">
+            <thead class="govuk-table__head">
+                <tr class="govuk-table__row">
+                    <th scope="col" class="govuk-table__header">Created</th>
+                    <th scope="col" class="govuk-table__header">Uploaded file</th>
+                    <th scope="col" class="govuk-table__header">Change</th>
+                    <th scope="col" class="govuk-table__header">Envelopes</th>
+                    <th scope="col" class="govuk-table__header">Metadata files</th>
+                    <th scope="col" class="govuk-table__header">Outcome</th>
+                    <th scope="col" class="govuk-table__header">Last updated</th>
+                    <th scope="col" class="govuk-table__header"><span class="govuk-visually-hidden">Action</span></th>
+                </tr>
+            </thead>
+            <tbody class="govuk-table__body">
+            @for(s <- sessions) {
+                <tr class="govuk-table__row">
+                    <td class="govuk-table__cell">@DateUtils.formatInstant(s.createdAt)<div class="govuk-body-s govuk-!-margin-0">@s.createdBy</div></td>
+                    <td class="govuk-table__cell">@s.uploadedFileName.getOrElse("-")</td>
+                    <td class="govuk-table__cell govuk-body-s">@for(line <- criteria(s)) { <div>@line</div> }</td>
+                    <td class="govuk-table__cell">@s.envelopeCount</td>
+                    <td class="govuk-table__cell">
+                        @s.status match {
+                            case DmsMetadataBulkUpdateStatus.Checking => { <span class="govuk-hint">@s.counts.checked of @s.envelopeCount envelopes checked</span> }
+                            case DmsMetadataBulkUpdateStatus.Submitted | DmsMetadataBulkUpdateStatus.Submitting => { @s.counts.selectedFiles selected }
+                            case _ => { @s.counts.matchedFiles of @s.counts.files matched }
+                        }
+                    </td>
+                    <td class="govuk-table__cell">
+                        <strong class="govuk-tag @s.status.tagClass">@s.status.label</strong>
+                        @if(s.status == DmsMetadataBulkUpdateStatus.Submitting) { <div class="govuk-body-s govuk-!-margin-0">@s.counts.processed of @s.counts.submittingEnvelopes envelopes processed</div> }
+                        @if(s.counts.failed > 0) { <div class="govuk-body-s govuk-!-margin-0">@s.counts.failed envelope(s) failed</div> }
+                    </td>
+                    <td class="govuk-table__cell">@DateUtils.formatInstant(s.lastUpdated)<div class="govuk-body-s govuk-!-margin-0">@s.lastUpdatedBy</div></td>
+                    <td class="govuk-table__cell">
+                        <a class="govuk-link" href="@uk.gov.hmrc.eeittadminfrontend.controllers.routes.EnvelopeBulkUpdateController.session(s._id)">@if(s.status == DmsMetadataBulkUpdateStatus.InReview) { Continue review } else { View }</a>
+                        @if(s.status == DmsMetadataBulkUpdateStatus.Cancelled) {
+                            @formWithCSRF(action = uk.gov.hmrc.eeittadminfrontend.controllers.routes.EnvelopeBulkUpdateController.delete(s._id), args = 'class -> "bulk-update-delete govuk-!-margin-top-2") {
+                                <button type="submit" class="govuk-link bulk-update-link-button" aria-label="Delete cancelled session created @DateUtils.formatInstant(s.createdAt)">Delete</button>
+                            }
+                        }
+                    </td>
+                </tr>
+            }
+            </tbody>
+        </table>
+        @if(sessions.size >= 100) { <p class="govuk-body-s">Showing the 100 most recent sessions.</p> }
+    }
+}
+<style>
+    .bulk-update-link-button { background: none; border: 0; padding: 0; cursor: pointer; font: inherit; text-decoration: underline; color: #1d70b8; }
+</style>
+<script type="text/javascript">
+    document.querySelectorAll('form.bulk-update-delete').forEach(f => f.addEventListener('submit', function(e) {
+        if (!confirm('Delete this cancelled bulk update session? This cannot be undone.')) e.preventDefault();
+    }));
+</script>

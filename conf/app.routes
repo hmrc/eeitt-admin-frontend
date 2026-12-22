@@ -49,6 +49,14 @@ POST       /deployment/:filename                                   uk.gov.hmrc.e
 GET        /deployment/:filename                                   uk.gov.hmrc.eeittadminfrontend.controllers.DeploymentController.deployFilenameGet(filename: Filename)
 POST       /deployment/cutNewVersion/:formTemplateId               uk.gov.hmrc.eeittadminfrontend.controllers.DeploymentController.cutNewVersion(formTemplateId: FormTemplateId, filename: Filename)
 
+GET         /remediation                                    uk.gov.hmrc.eeittadminfrontend.controllers.RemediationController.remediation()
+GET         /remediation/bulk-update                        uk.gov.hmrc.eeittadminfrontend.controllers.EnvelopeBulkUpdateController.sessions()
+GET         /remediation/bulk-update/new                    uk.gov.hmrc.eeittadminfrontend.controllers.EnvelopeBulkUpdateController.newBulkUpdate()
+POST        /remediation/bulk-update/preview                uk.gov.hmrc.eeittadminfrontend.controllers.EnvelopeBulkUpdateController.preview()
+GET         /remediation/bulk-update/:sessionId             uk.gov.hmrc.eeittadminfrontend.controllers.EnvelopeBulkUpdateController.session(sessionId: String, page: Int ?= 0)
+POST        /remediation/bulk-update/:sessionId             uk.gov.hmrc.eeittadminfrontend.controllers.EnvelopeBulkUpdateController.update(sessionId: String)
+POST        /remediation/bulk-update/:sessionId/delete      uk.gov.hmrc.eeittadminfrontend.controllers.EnvelopeBulkUpdateController.delete(sessionId: String)
+
 GET         /envelope                        uk.gov.hmrc.eeittadminfrontend.controllers.EnvelopeController.envelope(reason: Option[String] ?= None, envIds: Option[String] ?= None, errorCode: Option[String] ?= None)
 GET         /envelope/:envelopeId            uk.gov.hmrc.eeittadminfrontend.controllers.EnvelopeController.envelopeOptions(envelopeId: EnvelopeId, reason: Option[String] ?= None)
 GET         /envelope/:envelopeId/view       uk.gov.hmrc.eeittadminfrontend.controllers.EnvelopeController.showEnvelope(envelopeId: EnvelopeId)
