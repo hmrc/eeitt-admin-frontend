@@ -60,6 +60,7 @@
             <thead class="govuk-table__head">
                 <tr class="govuk-table__row">
                     <th scope="col" class="govuk-table__header">Created</th>
+                    <th scope="col" class="govuk-table__header">Incident or ticket number</th>
                     <th scope="col" class="govuk-table__header">Uploaded file</th>
                     <th scope="col" class="govuk-table__header">Change</th>
                     <th scope="col" class="govuk-table__header">Envelopes</th>
@@ -73,6 +74,7 @@
             @for(s <- sessions) {
                 <tr class="govuk-table__row">
                     <td class="govuk-table__cell">@DateUtils.formatInstant(s.createdAt)<div class="govuk-body-s govuk-!-margin-0">@s.createdBy</div></td>
+                    <td class="govuk-table__cell">@s.ticketReference</td>
                     <td class="govuk-table__cell">@s.uploadedFileName.getOrElse("-")</td>
                     <td class="govuk-table__cell govuk-body-s">@for(line <- criteria(s)) { <div>@line</div> }</td>
                     <td class="govuk-table__cell">@s.envelopeCount</td>

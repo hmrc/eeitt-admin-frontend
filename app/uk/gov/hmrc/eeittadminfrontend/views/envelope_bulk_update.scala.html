@@ -49,6 +49,18 @@
 
     @formWithCSRF(action = uk.gov.hmrc.eeittadminfrontend.controllers.routes.EnvelopeBulkUpdateController.preview(), args = 'enctype -> "multipart/form-data") {
 
+        @govukInput(Input(
+            id = "ticketReference",
+            name = "ticketReference",
+            value = Some(formData.ticketReference).filter(_.nonEmpty),
+            autocomplete = Some("off"),
+            classes = "govuk-input--width-20",
+            spellcheck = Some(false),
+            hint = Some(Hint(content = Text("The incident or ticket this bulk update is being made for, for example INC1234567"))),
+            errorMessage = errorFor("ticketReference"),
+            label = Label(classes = "govuk-label--s", content = Text("Incident or ticket number"))
+        ))
+
         @govukFileUpload(FileUpload(
             name = "envelopeIdsFile",
             id = "envelopeIdsFile",

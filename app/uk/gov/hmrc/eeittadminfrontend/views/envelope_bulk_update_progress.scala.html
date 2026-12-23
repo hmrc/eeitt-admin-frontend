@@ -37,6 +37,7 @@
 
     @govukSummaryList(SummaryList(rows = Seq(
         SummaryListRow(key = Key(content = Text("Created")), value = Value(content = Text(s"${DateUtils.formatInstant(session.createdAt)} by ${session.createdBy}"))),
+        SummaryListRow(key = Key(content = Text("Incident or ticket number")), value = Value(content = Text(session.ticketReference))),
         SummaryListRow(key = Key(content = Text("Uploaded file")), value = Value(content = Text(session.uploadedFileName.getOrElse("-")))),
         SummaryListRow(key = Key(content = Text("Envelopes")), value = Value(content = Text(session.envelopeCount.toString)))
     )))

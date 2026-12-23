@@ -27,7 +27,7 @@
   envelope_bulk_update_job_status: envelope_bulk_update_job_status
 )
 
-@(session: DmsMetadataBulkUpdateSession, stalled: Boolean)(implicit request : Request[_], messages: Messages)
+@(session: DmsMetadataBulkUpdateSession, stalled: Boolean, canSubmit: Boolean)(implicit request : Request[_], messages: Messages)
 
 @bulkRequest = @{ session.criteria }
 @successCount = @{ session.results.count(_.error.isEmpty) }
@@ -72,8 +72,12 @@
                     when the job was interrupted are marked as failed with an unknown outcome rather than being resent, so check them
                     before including them in another bulk update.
                 </p>
-                @formWithCSRF(action = uk.gov.hmrc.eeittadminfrontend.controllers.routes.EnvelopeBulkUpdateController.update(session._id)) {
-                    @govukButton(Button(name = Some("action"), value = Some("resume"), preventDoubleClick = Some(true), content = Text("Resume submission")))
+                @if(canSubmit) {
+                    @formWithCSRF(action = uk.gov.hmrc.eeittadminfrontend.controllers.routes.EnvelopeBulkUpdateController.submit(session._id)) {
+                        @govukButton(Button(name = Some("action"), value = Some("resume"), preventDoubleClick = Some(true), content = Text("Resume submission")))
+                    }
+                } else {
+                    @envelope_bulk_update_no_data_access("resume this submission")
                 }
             }
         }
@@ -91,6 +95,7 @@
         SummaryListRow(key = Key(content = Text("Status")), value = Value(content = HtmlContent(s"""<strong class="govuk-tag ${session.status.tagClass}">${session.status.label}</strong>"""))),
         SummaryListRow(key = Key(content = Text("Created")), value = Value(content = Text(s"${DateUtils.formatInstant(session.createdAt)} by ${session.createdBy}"))),
         SummaryListRow(key = Key(content = Text("Last updated")), value = Value(content = Text(s"${DateUtils.formatInstant(session.lastUpdated)} by ${session.lastUpdatedBy}"))),
+        SummaryListRow(key = Key(content = Text("Incident or ticket number")), value = Value(content = Text(session.ticketReference))),
         SummaryListRow(key = Key(content = Text("Uploaded file")), value = Value(content = Text(session.uploadedFileName.getOrElse("-")))),
         SummaryListRow(key = Key(content = Text("Incorrect form IDs")), value = Value(content = Text(if (bulkRequest.incorrectFormIds.isEmpty) "-" else bulkRequest.incorrectFormIds.mkString(", ")))),
         SummaryListRow(key = Key(content = Text("Incorrect classification types")), value = Value(content = Text(if (bulkRequest.incorrectClassificationTypes.isEmpty) "-" else bulkRequest.incorrectClassificationTypes.mkString(", ")))),

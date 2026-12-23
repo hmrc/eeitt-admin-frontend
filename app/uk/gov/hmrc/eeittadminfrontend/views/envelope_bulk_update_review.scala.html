@@ -25,7 +25,7 @@
   govukSummaryList: GovukSummaryList
 )
 
-@(session: DmsMetadataBulkUpdateSession, page: Int)(implicit request : Request[_], messages: Messages)
+@(session: DmsMetadataBulkUpdateSession, page: Int, canSubmit: Boolean)(implicit request : Request[_], messages: Messages)
 
 @bulkRequest = @{ session.criteria }
 @pageMatches = @{ session.reviewPage(page) }
@@ -119,6 +119,7 @@
 
     @govukSummaryList(SummaryList(rows = Seq(
         SummaryListRow(key = Key(content = Text("Created")), value = Value(content = Text(s"${DateUtils.formatInstant(session.createdAt)} by ${session.createdBy}"))),
+        SummaryListRow(key = Key(content = Text("Incident or ticket number")), value = Value(content = Text(session.ticketReference))),
         SummaryListRow(key = Key(content = Text("Uploaded file")), value = Value(content = Text(session.uploadedFileName.getOrElse("-")))),
         SummaryListRow(key = Key(content = Text("Envelopes last checked")), value = Value(content = Text(session.lastCheckedAt.fold("-")(DateUtils.formatInstant)))),
         SummaryListRow(key = Key(content = Text("Incorrect form IDs")), value = Value(content = Text(if (bulkRequest.incorrectFormIds.isEmpty) "-" else bulkRequest.incorrectFormIds.mkString(", ")))),
@@ -217,8 +218,19 @@
 
         @pageNavigation("bottom")
 
+        @if(!canSubmit) {
+            @envelope_bulk_update_no_data_access("confirm this bulk update")
+        }
         <div class="govuk-button-group">
-            @actionButton("confirm", "Confirm, update and resend", "")
+            @if(canSubmit) {
+                @govukButton(Button(
+                    name = Some("action"),
+                    value = Some("confirm"),
+                    preventDoubleClick = Some(true),
+                    attributes = Map("formaction" -> uk.gov.hmrc.eeittadminfrontend.controllers.routes.EnvelopeBulkUpdateController.submit(session._id).url),
+                    content = Text("Confirm, update and resend")
+                ))
+            }
             @actionButton("save", "Save and come back later", "govuk-button--secondary")
             @actionButton("refresh", "Re-check envelopes", "govuk-button--secondary")
             @actionButton("cancel", "Cancel this bulk update", "govuk-button--warning")

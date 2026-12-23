@@ -44,6 +44,7 @@ object DmsMetadataBulkUpdateCriteria {
 final case class DmsMetadataBulkUpdateSessionCreate(
   createdBy: String,
   uploadedFileName: Option[String],
+  ticketReference: String,
   criteria: DmsMetadataBulkUpdateCriteria,
   envelopeIds: List[String]
 )
@@ -122,7 +123,8 @@ final case class DmsMetadataBulkUpdateFormData(
   incorrectFormIds: String = "",
   incorrectClassificationTypes: String = "",
   correctFormId: String = "",
-  correctClassificationType: String = ""
+  correctClassificationType: String = "",
+  ticketReference: String = ""
 ) {
   def toCriteria: DmsMetadataBulkUpdateCriteria =
     DmsMetadataBulkUpdateCriteria(

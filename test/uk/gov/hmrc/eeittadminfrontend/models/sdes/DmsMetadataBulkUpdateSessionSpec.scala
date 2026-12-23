@@ -59,6 +59,7 @@ class DmsMetadataBulkUpdateSessionSpec extends AnyWordSpecLike with Matchers {
       lastUpdatedBy = "user",
       lastUpdated = now,
       uploadedFileName = Some("ids.csv"),
+      ticketReference = "INC123",
       criteria = DmsMetadataBulkUpdateCriteria(List("BAD"), Nil, Some("GOOD"), None),
       envelopeIds = List("e1", "e2"),
       envelopeCount = 2,
@@ -84,6 +85,7 @@ class DmsMetadataBulkUpdateSessionSpec extends AnyWordSpecLike with Matchers {
       summary.envelopeCount mustBe 2
       summary.counts.processed mustBe 1
       summary.status mustBe DmsMetadataBulkUpdateStatus.Submitting
+      summary.ticketReference mustBe "INC123"
     }
 
     "read a session saved before progress tracking was added" in {
@@ -105,6 +107,7 @@ class DmsMetadataBulkUpdateSessionSpec extends AnyWordSpecLike with Matchers {
         lastUpdatedBy = "u",
         lastUpdated = now,
         uploadedFileName = None,
+        ticketReference = "INC123",
         criteria = DmsMetadataBulkUpdateCriteria(Nil, Nil, None, None),
         envelopeIds = Nil,
         status = DmsMetadataBulkUpdateStatus.Checking,
@@ -144,6 +147,7 @@ class DmsMetadataBulkUpdateSessionSpec extends AnyWordSpecLike with Matchers {
         lastUpdatedBy = "u",
         lastUpdated = Instant.now,
         uploadedFileName = None,
+        ticketReference = "INC123",
         criteria = DmsMetadataBulkUpdateCriteria(Nil, Nil, None, None),
         envelopeIds = List("e1", "e2"),
         status = DmsMetadataBulkUpdateStatus.Submitted,
@@ -181,6 +185,7 @@ class DmsMetadataBulkUpdateSessionSpec extends AnyWordSpecLike with Matchers {
       lastUpdatedBy = "u",
       lastUpdated = now,
       uploadedFileName = None,
+      ticketReference = "INC123",
       criteria = DmsMetadataBulkUpdateCriteria(Nil, Nil, None, None),
       envelopeIds = matches.map(_.envelopeId),
       matches = matches,

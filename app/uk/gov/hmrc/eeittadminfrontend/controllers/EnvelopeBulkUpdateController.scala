@@ -25,7 +25,7 @@ import play.api.mvc.{ Action, AnyContent, MessagesControllerComponents, Multipar
 import uk.gov.hmrc.eeittadminfrontend.connectors.GformConnector
 import uk.gov.hmrc.eeittadminfrontend.models.sdes.{ DmsMetadataBulkUpdateFormData, DmsMetadataBulkUpdateSession, DmsMetadataBulkUpdateSessionAction, DmsMetadataBulkUpdateSessionCreate, DmsMetadataBulkUpdateStatus, DmsMetadataFileSelection }
 import uk.gov.hmrc.eeittadminfrontend.views.html.{ envelope_bulk_update, envelope_bulk_update_progress, envelope_bulk_update_result, envelope_bulk_update_review, envelope_bulk_update_sessions }
-import uk.gov.hmrc.internalauth.client.FrontendAuthComponents
+import uk.gov.hmrc.internalauth.client.{ FrontendAuthComponents, ~ }
 import uk.gov.hmrc.play.bootstrap.controller.WithUrlEncodedAndMultipartFormBinding
 
 import java.nio.charset.StandardCharsets
@@ -52,12 +52,14 @@ class EnvelopeBulkUpdateController @Inject() (
 
   val maxEnvelopeIds = 2000
   val maxSessionsListed = 100
+  val maxTicketReferenceLength = 100
 
   private val formDataMapping = mapping(
     "incorrectFormIds"             -> default(text, ""),
     "incorrectClassificationTypes" -> default(text, ""),
     "correctFormId"                -> default(text, ""),
-    "correctClassificationType"    -> default(text, "")
+    "correctClassificationType"    -> default(text, ""),
+    "ticketReference"              -> default(text, "")
   )(DmsMetadataBulkUpdateFormData.apply)(DmsMetadataBulkUpdateFormData.unapply)
 
   private val criteriaForm: Form[DmsMetadataBulkUpdateFormData] = Form(formDataMapping)
@@ -107,8 +109,13 @@ class EnvelopeBulkUpdateController @Inject() (
           content
         }
       val envelopeIds = maybeFileContent.map(DmsMetadataBulkUpdateFormData.parseEnvelopeIds).getOrElse(Nil)
+      val ticketReference = formData.ticketReference.trim
 
       val errors: Map[String, String] = List(
+        if (ticketReference.isEmpty) Some("ticketReference" -> "Enter an incident or ticket number")
+        else if (ticketReference.length > maxTicketReferenceLength)
+          Some("ticketReference" -> s"Incident or ticket number must be $maxTicketReferenceLength characters or fewer")
+        else None,
         maybeFileContent match {
           case None                           => Some("envelopeIdsFile" -> "Select a CSV file of envelope IDs")
           case Some(_) if envelopeIds.isEmpty => Some("envelopeIdsFile" -> "The file does not contain any envelope IDs")
@@ -132,12 +139,18 @@ class EnvelopeBulkUpdateController @Inject() (
         val username = request.retrieval.value
         gformConnector
           .createBulkUpdateSession(
-            DmsMetadataBulkUpdateSessionCreate(username, uploadedFile.map(_.filename), criteria, envelopeIds)
+            DmsMetadataBulkUpdateSessionCreate(
+              username,
+              uploadedFile.map(_.filename),
+              ticketReference,
+              criteria,
+              envelopeIds
+            )
           )
           .map {
             case Right(sessionId) =>
               logger.info(
-                s"User '$username' created DMS metadata bulk update session '$sessionId' for ${envelopeIds.size} envelopes"
+                s"User '$username' created DMS metadata bulk update session '$sessionId' for ${envelopeIds.size} envelopes (incident or ticket number: $ticketReference)"
               )
               Redirect(routes.EnvelopeBulkUpdateController.session(sessionId))
             case Left(error) => InternalServerError(error)
@@ -146,7 +159,8 @@ class EnvelopeBulkUpdateController @Inject() (
     }
 
   def session(sessionId: String, page: Int): Action[AnyContent] =
-    authorizedRead.async { implicit request =>
+    authorizedReadWithDataAccessCheck.async { implicit request =>
+      val _ ~ canSubmit = request.retrieval
       gformConnector.getBulkUpdateSession(sessionId).map {
         case Left(error) => InternalServerError(error)
         case Right(None) => Redirect(routes.EnvelopeBulkUpdateController.sessions())
@@ -154,66 +168,81 @@ class EnvelopeBulkUpdateController @Inject() (
           val stalled = session.isStalled(Instant.now)
           session.status match {
             case DmsMetadataBulkUpdateStatus.InReview =>
-              Ok(envelopeBulkUpdateReview(session, Math.min(Math.max(page, 0), session.reviewPageCount - 1)))
+              Ok(
+                envelopeBulkUpdateReview(session, Math.min(Math.max(page, 0), session.reviewPageCount - 1), canSubmit)
+              )
             case DmsMetadataBulkUpdateStatus.Checking => Ok(envelopeBulkUpdateProgress(session, stalled))
-            case _                                    => Ok(envelopeBulkUpdateResult(session, stalled))
+            case _                                    => Ok(envelopeBulkUpdateResult(session, stalled, canSubmit))
           }
       }
     }
 
   def update(sessionId: String): Action[AnyContent] =
     authorizedWrite.async { implicit request =>
-      val username = request.retrieval.value
-      val backToSession = Redirect(routes.EnvelopeBulkUpdateController.session(sessionId))
-      val backToSessions = Redirect(routes.EnvelopeBulkUpdateController.sessions())
-
-      // If gform rejects the action because the session has moved on (e.g. already submitted), the session page shows
-      // its current state
-      def sessionAction(action: String, selectedFiles: List[DmsMetadataFileSelection], onSuccess: Result) =
-        gformConnector
-          .bulkUpdateSessionAction(sessionId, action, DmsMetadataBulkUpdateSessionAction(username, selectedFiles))
-          .map {
-            case Right(true)  => onSuccess
-            case Right(false) => backToSession
-            case Left(error)  => InternalServerError(error)
-          }
-
-      reviewForm
-        .bindFromRequest()
-        .fold(
-          _ => Future.successful(backToSession),
-          { case (action, page, files) =>
-            gformConnector.getBulkUpdateSession(sessionId).flatMap {
-              case Left(error)          => Future.successful(InternalServerError(error))
-              case Right(None)          => Future.successful(backToSessions)
-              case Right(Some(session)) =>
-                // Only the files on the posted page are submitted, so merge them into the selection for the other pages
-                val selectedFiles = session.mergeSelection(files)
-                def saveAndShow(selection: List[DmsMetadataFileSelection], page: Int) =
-                  sessionAction(
-                    "selection",
-                    selection,
-                    Redirect(routes.EnvelopeBulkUpdateController.session(sessionId, page).withFragment("review-list"))
-                  )
-                action match {
-                  case GoToPage(target) => saveAndShow(selectedFiles, target.toInt)
-                  case "select-all"     => saveAndShow(session.allFiles, page)
-                  case "select-matched" => saveAndShow(DmsMetadataBulkUpdateSession.matchedFiles(session.matches), page)
-                  case "select-none"    => saveAndShow(Nil, page)
-                  case "save"           => sessionAction("selection", selectedFiles, backToSessions)
-                  case "refresh"        => sessionAction("check", selectedFiles, backToSession)
-                  case "cancel"         => sessionAction("cancel", Nil, backToSessions)
-                  case "confirm" if selectedFiles.nonEmpty =>
-                    logSubmission(sessionId, session, selectedFiles, username)
-                    sessionAction("submit", selectedFiles, backToSession)
-                  case "resume"  => sessionAction("resume", Nil, backToSession)
-                  case "confirm" => saveAndShow(selectedFiles, page)
-                  case _         => Future.successful(backToSession)
-                }
-            }
-          }
-        )
+      handleAction(sessionId, request.retrieval.value, canSubmit = false)
     }
+
+  /** Updating the metadata and resending the envelopes (or resuming a part-finished submission) requires data access */
+  def submit(sessionId: String): Action[AnyContent] =
+    authorizedDataAccess.async { implicit request =>
+      handleAction(sessionId, request.retrieval.value, canSubmit = true)
+    }
+
+  private def handleAction(sessionId: String, username: String, canSubmit: Boolean)(implicit
+    request: play.api.mvc.Request[AnyContent]
+  ): Future[Result] = {
+    val backToSession = Redirect(routes.EnvelopeBulkUpdateController.session(sessionId))
+    val backToSessions = Redirect(routes.EnvelopeBulkUpdateController.sessions())
+
+    // If gform rejects the action because the session has moved on (e.g. already submitted), the session page shows
+    // its current state
+    def sessionAction(action: String, selectedFiles: List[DmsMetadataFileSelection], onSuccess: Result) =
+      gformConnector
+        .bulkUpdateSessionAction(sessionId, action, DmsMetadataBulkUpdateSessionAction(username, selectedFiles))
+        .map {
+          case Right(true)  => onSuccess
+          case Right(false) => backToSession
+          case Left(error)  => InternalServerError(error)
+        }
+
+    reviewForm
+      .bindFromRequest()
+      .fold(
+        _ => Future.successful(backToSession),
+        { case (action, page, files) =>
+          gformConnector.getBulkUpdateSession(sessionId).flatMap {
+            case Left(error)          => Future.successful(InternalServerError(error))
+            case Right(None)          => Future.successful(backToSessions)
+            case Right(Some(session)) =>
+              // Only the files on the posted page are submitted, so merge them into the selection for the other pages
+              val selectedFiles = session.mergeSelection(files)
+              def saveAndShow(selection: List[DmsMetadataFileSelection], page: Int) =
+                sessionAction(
+                  "selection",
+                  selection,
+                  Redirect(routes.EnvelopeBulkUpdateController.session(sessionId, page).withFragment("review-list"))
+                )
+              action match {
+                case GoToPage(target) => saveAndShow(selectedFiles, target.toInt)
+                case "select-all"     => saveAndShow(session.allFiles, page)
+                case "select-matched" => saveAndShow(DmsMetadataBulkUpdateSession.matchedFiles(session.matches), page)
+                case "select-none"    => saveAndShow(Nil, page)
+                case "save"           => sessionAction("selection", selectedFiles, backToSessions)
+                case "refresh"        => sessionAction("check", selectedFiles, backToSession)
+                case "cancel"         => sessionAction("cancel", Nil, backToSessions)
+                case "confirm" if canSubmit && selectedFiles.nonEmpty =>
+                  logSubmission(sessionId, session, selectedFiles, username)
+                  sessionAction("submit", selectedFiles, backToSession)
+                case "confirm" => saveAndShow(selectedFiles, page)
+                // Resuming a check is harmless, but resuming a submission updates and resends envelopes
+                case "resume" if canSubmit || session.status == DmsMetadataBulkUpdateStatus.Checking =>
+                  sessionAction("resume", Nil, backToSession)
+                case _ => Future.successful(backToSession)
+              }
+          }
+        }
+      )
+  }
 
   def delete(sessionId: String): Action[AnyContent] =
     authorizedWrite.async { implicit request =>
@@ -234,7 +263,7 @@ class EnvelopeBulkUpdateController @Inject() (
   ): Unit = {
     val bulkRequest = session.criteria
     logger.info(
-      s"User '$username' confirmed DMS metadata bulk update session '$sessionId' for ${selectedFiles.size} metadata files in ${selectedFiles
+      s"User '$username' confirmed DMS metadata bulk update session '$sessionId' (incident or ticket number: ${session.ticketReference}) for ${selectedFiles.size} metadata files in ${selectedFiles
         .map(_.envelopeId)
         .distinct
         .size} envelopes (incorrect form_ids: ${bulkRequest.incorrectFormIds.mkString(", ")}, incorrect classification_types: ${bulkRequest.incorrectClassificationTypes
