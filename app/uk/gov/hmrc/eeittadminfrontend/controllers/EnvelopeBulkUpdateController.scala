@@ -112,9 +112,11 @@ class EnvelopeBulkUpdateController @Inject() (
       val ticketReference = formData.ticketReference.trim
 
       val errors: Map[String, String] = List(
-        if (ticketReference.isEmpty) Some("ticketReference" -> "Enter an incident or ticket number")
+        if (ticketReference.isEmpty) Some("ticketReference" -> "Enter an incident or ticket reference")
         else if (ticketReference.length > maxTicketReferenceLength)
-          Some("ticketReference" -> s"Incident or ticket number must be $maxTicketReferenceLength characters or fewer")
+          Some(
+            "ticketReference" -> s"Incident or ticket reference must be $maxTicketReferenceLength characters or fewer"
+          )
         else None,
         maybeFileContent match {
           case None                           => Some("envelopeIdsFile" -> "Select a CSV file of envelope IDs")
@@ -150,7 +152,7 @@ class EnvelopeBulkUpdateController @Inject() (
           .map {
             case Right(sessionId) =>
               logger.info(
-                s"User '$username' created DMS metadata bulk update session '$sessionId' for ${envelopeIds.size} envelopes (incident or ticket number: $ticketReference)"
+                s"User '$username' created DMS metadata bulk update session '$sessionId' for ${envelopeIds.size} envelopes (incident or ticket reference: $ticketReference)"
               )
               Redirect(routes.EnvelopeBulkUpdateController.session(sessionId))
             case Left(error) => InternalServerError(error)
@@ -263,7 +265,7 @@ class EnvelopeBulkUpdateController @Inject() (
   ): Unit = {
     val bulkRequest = session.criteria
     logger.info(
-      s"User '$username' confirmed DMS metadata bulk update session '$sessionId' (incident or ticket number: ${session.ticketReference}) for ${selectedFiles.size} metadata files in ${selectedFiles
+      s"User '$username' confirmed DMS metadata bulk update session '$sessionId' (incident or ticket reference: ${session.ticketReference}) for ${selectedFiles.size} metadata files in ${selectedFiles
         .map(_.envelopeId)
         .distinct
         .size} envelopes (incorrect form_ids: ${bulkRequest.incorrectFormIds.mkString(", ")}, incorrect classification_types: ${bulkRequest.incorrectClassificationTypes

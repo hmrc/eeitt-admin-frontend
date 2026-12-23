@@ -37,9 +37,9 @@
     (List(formId, classification).flatten ++ newOnly)
 }
 
-@main_template(title = "Bulk update queue and resend", tab = "remediation", backLink = Some(uk.gov.hmrc.eeittadminfrontend.controllers.routes.RemediationController.remediation().url)) {
+@main_template(title = "Bulk update DMS queue and resend", tab = "remediation", backLink = Some(uk.gov.hmrc.eeittadminfrontend.controllers.routes.RemediationController.remediation().url)) {
 
-    <h1 class="govuk-heading-l">Bulk update queue and resend</h1>
+    <h1 class="govuk-heading-l">Bulk update DMS queue and resend</h1>
     <p class="govuk-body">
         Correct the DMS form ID and/or classification type (queue name) in envelope metadata and resend the submissions.
         Each bulk update is saved as a review session, so an in-review session can be continued later.
@@ -60,7 +60,7 @@
             <thead class="govuk-table__head">
                 <tr class="govuk-table__row">
                     <th scope="col" class="govuk-table__header">Created</th>
-                    <th scope="col" class="govuk-table__header">Incident or ticket number</th>
+                    <th scope="col" class="govuk-table__header">Incident or ticket reference</th>
                     <th scope="col" class="govuk-table__header">Uploaded file</th>
                     <th scope="col" class="govuk-table__header">Change</th>
                     <th scope="col" class="govuk-table__header">Envelopes</th>

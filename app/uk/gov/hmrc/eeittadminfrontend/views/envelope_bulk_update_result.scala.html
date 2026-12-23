@@ -43,7 +43,7 @@
     <a class="govuk-link" href="@uk.gov.hmrc.eeittadminfrontend.controllers.routes.EnvelopeController.envelopeOptions(uk.gov.hmrc.eeittadminfrontend.models.fileupload.EnvelopeId(envelopeId))" target="_blank">@envelopeId</a>
 }
 
-@main_template(title = "Bulk update queue and resend - " + session.status.label, tab = "remediation", backLink = Some(uk.gov.hmrc.eeittadminfrontend.controllers.routes.EnvelopeBulkUpdateController.sessions().url)) {
+@main_template(title = "Bulk update DMS queue and resend - " + session.status.label, tab = "remediation", backLink = Some(uk.gov.hmrc.eeittadminfrontend.controllers.routes.EnvelopeBulkUpdateController.sessions().url)) {
 
     <span class="govuk-caption-l">Review session @session._id</span>
 
@@ -95,7 +95,7 @@
         SummaryListRow(key = Key(content = Text("Status")), value = Value(content = HtmlContent(s"""<strong class="govuk-tag ${session.status.tagClass}">${session.status.label}</strong>"""))),
         SummaryListRow(key = Key(content = Text("Created")), value = Value(content = Text(s"${DateUtils.formatInstant(session.createdAt)} by ${session.createdBy}"))),
         SummaryListRow(key = Key(content = Text("Last updated")), value = Value(content = Text(s"${DateUtils.formatInstant(session.lastUpdated)} by ${session.lastUpdatedBy}"))),
-        SummaryListRow(key = Key(content = Text("Incident or ticket number")), value = Value(content = Text(session.ticketReference))),
+        SummaryListRow(key = Key(content = Text("Incident or ticket reference")), value = Value(content = Text(session.ticketReference))),
         SummaryListRow(key = Key(content = Text("Uploaded file")), value = Value(content = Text(session.uploadedFileName.getOrElse("-")))),
         SummaryListRow(key = Key(content = Text("Incorrect form IDs")), value = Value(content = Text(if (bulkRequest.incorrectFormIds.isEmpty) "-" else bulkRequest.incorrectFormIds.mkString(", ")))),
         SummaryListRow(key = Key(content = Text("Incorrect classification types")), value = Value(content = Text(if (bulkRequest.incorrectClassificationTypes.isEmpty) "-" else bulkRequest.incorrectClassificationTypes.mkString(", ")))),
