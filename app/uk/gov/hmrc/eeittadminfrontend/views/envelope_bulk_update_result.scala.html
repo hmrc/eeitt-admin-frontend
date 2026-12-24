@@ -1,0 +1,202 @@
+@*
+ * Copyright 2026 HM Revenue & Customs
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ *@
+
+@import uk.gov.hmrc.eeittadminfrontend.models.sdes.{ DmsMetadataBulkUpdateSession, DmsMetadataBulkUpdateStatus, DmsMetadataFileMatch }
+@import uk.gov.hmrc.eeittadminfrontend.utils.DateUtils
+@import uk.gov.hmrc.govukfrontend.views.html.components._
+
+@this(
+  main_template: main_template,
+  formWithCSRF: FormWithCSRF,
+  govukButton: GovukButton,
+  govukPanel: GovukPanel,
+  govukSummaryList: GovukSummaryList,
+  envelope_bulk_update_job_status: envelope_bulk_update_job_status
+)
+
+@(session: DmsMetadataBulkUpdateSession, stalled: Boolean, canSubmit: Boolean)(implicit request : Request[_], messages: Messages)
+
+@bulkRequest = @{ session.criteria }
+@successCount = @{ session.results.count(_.error.isEmpty) }
+@failureCount = @{ session.failedResultCount }
+@fileLabel(subDirectory: Option[String], fileName: String) = {
+    @DmsMetadataFileMatch.displayName(subDirectory, fileName)
+}
+@value(v: Option[String]) = @{ v.getOrElse("(none)") }
+@change(before: Option[String], after: Option[String]) = {
+    @if(before == after) { @value(before) } else { <s>@value(before)</s> &rarr; <strong>@value(after)</strong> }
+}
+@envelopeLink(envelopeId: String) = {
+    <a class="govuk-link" href="@uk.gov.hmrc.eeittadminfrontend.controllers.routes.EnvelopeController.envelopeOptions(uk.gov.hmrc.eeittadminfrontend.models.fileupload.EnvelopeId(envelopeId))" target="_blank">@envelopeId</a>
+}
+
+@main_template(title = "Bulk update DMS queue and resend - " + session.status.label, tab = "remediation", backLink = Some(uk.gov.hmrc.eeittadminfrontend.controllers.routes.EnvelopeBulkUpdateController.sessions().url)) {
+
+    <span class="govuk-caption-l">Review session @session._id</span>
+
+    @session.status match {
+        case DmsMetadataBulkUpdateStatus.Submitted if failureCount == 0 => {
+            @govukPanel(Panel(
+                title = Text("Bulk update complete"),
+                content = Text(s"$successCount envelope(s) updated and queued for resend")
+            ))
+        }
+        case DmsMetadataBulkUpdateStatus.Submitted => {
+            <h1 class="govuk-heading-l">Bulk update finished with errors</h1>
+            <p class="govuk-body">@successCount envelope(s) updated and queued for resend, <strong>@failureCount failed</strong> and were not changed.</p>
+        }
+        case DmsMetadataBulkUpdateStatus.Submitting => {
+            <h1 class="govuk-heading-l">Bulk update in progress</h1>
+            @envelope_bulk_update_job_status(session, stalled, session.counts.processed, session.counts.submittingEnvelopes, "envelopes processed")
+            @if(failureCount > 0) { <p class="govuk-body"><strong>@failureCount failed so far.</strong></p> }
+            <p class="govuk-body">
+                Envelopes are updated and queued for resend in the background, a few at a time.
+                You can leave this page and come back to the session later from the bulk update page.
+            </p>
+            @if(stalled) {
+                <p class="govuk-body">
+                    Resuming carries on with the envelopes that have not been processed yet. Any envelopes that were being processed
+                    when the job was interrupted are marked as failed with an unknown outcome rather than being resent, so check them
+                    before including them in another bulk update.
+                </p>
+                @if(canSubmit) {
+                    @formWithCSRF(action = uk.gov.hmrc.eeittadminfrontend.controllers.routes.EnvelopeBulkUpdateController.submit(session._id)) {
+                        @govukButton(Button(name = Some("action"), value = Some("resume"), preventDoubleClick = Some(true), content = Text("Resume submission")))
+                    }
+                } else {
+                    @envelope_bulk_update_no_data_access("resume this submission")
+                }
+            }
+        }
+        case DmsMetadataBulkUpdateStatus.Failed => {
+            <h1 class="govuk-heading-l">Bulk update failed</h1>
+            <p class="govuk-body">Some envelopes may still have been updated and resent - check the envelopes below before starting another bulk update for them.</p>
+        }
+        case _ => {
+            <h1 class="govuk-heading-l">Bulk update cancelled</h1>
+            <p class="govuk-body">This bulk update was cancelled by @session.lastUpdatedBy on @DateUtils.formatInstant(session.lastUpdated). No envelopes were changed.</p>
+        }
+    }
+
+    @govukSummaryList(SummaryList(rows = Seq(
+        SummaryListRow(key = Key(content = Text("Status")), value = Value(content = HtmlContent(s"""<strong class="govuk-tag ${session.status.tagClass}">${session.status.label}</strong>"""))),
+        SummaryListRow(key = Key(content = Text("Created")), value = Value(content = Text(s"${DateUtils.formatInstant(session.createdAt)} by ${session.createdBy}"))),
+        SummaryListRow(key = Key(content = Text("Last updated")), value = Value(content = Text(s"${DateUtils.formatInstant(session.lastUpdated)} by ${session.lastUpdatedBy}"))),
+        SummaryListRow(key = Key(content = Text("Incident or ticket reference")), value = Value(content = Text(session.ticketReference))),
+        SummaryListRow(key = Key(content = Text("Uploaded file")), value = Value(content = Text(session.uploadedFileName.getOrElse("-")))),
+        SummaryListRow(key = Key(content = Text("Incorrect form IDs")), value = Value(content = Text(if (bulkRequest.incorrectFormIds.isEmpty) "-" else bulkRequest.incorrectFormIds.mkString(", ")))),
+        SummaryListRow(key = Key(content = Text("Incorrect classification types")), value = Value(content = Text(if (bulkRequest.incorrectClassificationTypes.isEmpty) "-" else bulkRequest.incorrectClassificationTypes.mkString(", ")))),
+        SummaryListRow(key = Key(content = Text("New form ID")), value = Value(content = Text(bulkRequest.correctFormId.getOrElse("(unchanged)")))),
+        SummaryListRow(key = Key(content = Text("New classification type")), value = Value(content = Text(bulkRequest.correctClassificationType.getOrElse("(unchanged)"))))
+    )))
+
+    @if(session.results.nonEmpty) {
+        <h2 class="govuk-heading-m">Results</h2>
+        @if(failureCount > 0) {
+            <p class="govuk-body"><a class="govuk-link" href="#" id="showFailedOnly">Show failed only</a></p>
+        }
+        <p class="govuk-body">
+            For updated envelopes, values are shown as <s>before</s> &rarr; <strong>after</strong>.
+            For failed envelopes, the values shown are those found when they were reviewed.
+        </p>
+        <table class="govuk-table">
+            <thead class="govuk-table__head">
+                <tr class="govuk-table__row">
+                    <th scope="col" class="govuk-table__header">Envelope ID</th>
+                    <th scope="col" class="govuk-table__header">Metadata file</th>
+                    <th scope="col" class="govuk-table__header">form_id</th>
+                    <th scope="col" class="govuk-table__header">classification_type</th>
+                    <th scope="col" class="govuk-table__header">New DMS work item</th>
+                    <th scope="col" class="govuk-table__header">Status</th>
+                </tr>
+            </thead>
+            <tbody class="govuk-table__body">
+            @for(r <- session.results) {
+                <tr class="govuk-table__row@if(r.error.isEmpty){ result-success}">
+                    <td class="govuk-table__cell">@envelopeLink(r.envelopeId)</td>
+                    @if(r.updatedFiles.nonEmpty) {
+                        <td class="govuk-table__cell">@for(f <- r.updatedFiles) { <div>@fileLabel(f.subDirectory, f.fileName)</div> }</td>
+                        <td class="govuk-table__cell">@for(f <- r.updatedFiles) { <div>@change(f.formId, f.formIdAfter(bulkRequest))</div> }</td>
+                        <td class="govuk-table__cell">@for(f <- r.updatedFiles) { <div>@change(f.classificationType, f.classificationTypeAfter(bulkRequest))</div> }</td>
+                    } else {
+                        @defining(session.reviewedFiles(r.envelopeId)) { reviewed =>
+                            <td class="govuk-table__cell">@for(f <- reviewed) { <div>@fileLabel(f.subDirectory, f.fileName)</div> }</td>
+                            <td class="govuk-table__cell">@for(f <- reviewed) { <div>@value(f.formId)</div> }</td>
+                            <td class="govuk-table__cell">@for(f <- reviewed) { <div>@value(f.classificationType)</div> }</td>
+                        }
+                    }
+                    <td class="govuk-table__cell">@for(id <- r.workItemIds) { <div>@id</div> }</td>
+                    <td class="govuk-table__cell">
+                        @r.error match {
+                            case Some(error) => { <strong class="govuk-tag govuk-tag--red">Failed</strong><div class="govuk-body-s">@error</div> }
+                            case None => { <strong class="govuk-tag govuk-tag--green">Queued for resend</strong> }
+                        }
+                    </td>
+                </tr>
+            }
+            </tbody>
+        </table>
+        <p class="govuk-body">
+            The scheduled DMS job will pick up the new work items and create a new sdesSubmission for each one.
+            Progress can be tracked from the envelope page or the SDES submissions page.
+        </p>
+    } else {
+        @if(session.selectedFiles.nonEmpty) {
+            <h2 class="govuk-heading-m">@if(session.status == DmsMetadataBulkUpdateStatus.Cancelled) { Selected metadata files when cancelled } else { Selected metadata files }</h2>
+            <table class="govuk-table">
+                <thead class="govuk-table__head">
+                    <tr class="govuk-table__row">
+                        <th scope="col" class="govuk-table__header">Envelope ID</th>
+                        <th scope="col" class="govuk-table__header">Metadata file</th>
+                    </tr>
+                </thead>
+                <tbody class="govuk-table__body">
+                @for(f <- session.selectedFiles) {
+                    <tr class="govuk-table__row">
+                        <td class="govuk-table__cell">@envelopeLink(f.envelopeId)</td>
+                        <td class="govuk-table__cell">@fileLabel(f.subDirectory, f.fileName)</td>
+                    </tr>
+                }
+                </tbody>
+            </table>
+        }
+    }
+
+    @if(session.status == DmsMetadataBulkUpdateStatus.Cancelled) {
+        @formWithCSRF(action = uk.gov.hmrc.eeittadminfrontend.controllers.routes.EnvelopeBulkUpdateController.delete(session._id), args = 'class -> "bulk-update-delete") {
+            @govukButton(Button(classes = "govuk-button--warning", preventDoubleClick = Some(true), content = Text("Delete this session")))
+        }
+    }
+
+    <p class="govuk-body">
+        <a class="govuk-link" href="@uk.gov.hmrc.eeittadminfrontend.controllers.routes.EnvelopeBulkUpdateController.sessions()">Back to bulk updates</a>
+    </p>
+}
+<script type="text/javascript">
+    (function() {
+        document.querySelectorAll('form.bulk-update-delete').forEach(f => f.addEventListener('submit', function(e) {
+            if (!confirm('Delete this cancelled bulk update session? This cannot be undone.')) e.preventDefault();
+        }));
+        const link = document.getElementById('showFailedOnly');
+        if (link) {
+            link.addEventListener('click', function(e) {
+                e.preventDefault();
+                document.querySelectorAll('.result-success').forEach(r => r.hidden = !r.hidden);
+                link.textContent = link.textContent === 'Show failed only' ? 'Show all' : 'Show failed only';
+            });
+        }
+    })();
+</script>

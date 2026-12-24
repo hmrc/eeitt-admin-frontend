@@ -1,0 +1,65 @@
+@*
+ * Copyright 2026 HM Revenue & Customs
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ *@
+
+@import uk.gov.hmrc.eeittadminfrontend.models.sdes.DmsMetadataBulkUpdateSession
+@import uk.gov.hmrc.eeittadminfrontend.utils.DateUtils
+@import uk.gov.hmrc.govukfrontend.views.html.components._
+
+@this(
+  main_template: main_template,
+  formWithCSRF: FormWithCSRF,
+  govukButton: GovukButton,
+  govukSummaryList: GovukSummaryList,
+  envelope_bulk_update_job_status: envelope_bulk_update_job_status
+)
+
+@(session: DmsMetadataBulkUpdateSession, stalled: Boolean)(implicit request : Request[_], messages: Messages)
+
+@main_template(title = "Bulk update DMS queue and resend - checking", tab = "remediation", backLink = Some(uk.gov.hmrc.eeittadminfrontend.controllers.routes.EnvelopeBulkUpdateController.sessions().url)) {
+
+    <span class="govuk-caption-l">Review session @session._id</span>
+    <h1 class="govuk-heading-l">@if(session.lastCheckedAt.isDefined) { Re-checking envelopes } else { Checking envelopes }</h1>
+
+    @envelope_bulk_update_job_status(session, stalled, session.counts.checked, session.envelopeCount, "envelopes checked")
+
+    @govukSummaryList(SummaryList(rows = Seq(
+        SummaryListRow(key = Key(content = Text("Created")), value = Value(content = Text(s"${DateUtils.formatInstant(session.createdAt)} by ${session.createdBy}"))),
+        SummaryListRow(key = Key(content = Text("Incident or ticket reference")), value = Value(content = Text(session.ticketReference))),
+        SummaryListRow(key = Key(content = Text("Uploaded file")), value = Value(content = Text(session.uploadedFileName.getOrElse("-")))),
+        SummaryListRow(key = Key(content = Text("Envelopes")), value = Value(content = Text(session.envelopeCount.toString)))
+    )))
+
+    <p class="govuk-body">
+        Each envelope's metadata files are being read and compared with the incorrect values. Nothing is changed at this stage.
+        You can leave this page and come back to the session later from the bulk update page.
+    </p>
+
+    @formWithCSRF(action = uk.gov.hmrc.eeittadminfrontend.controllers.routes.EnvelopeBulkUpdateController.update(session._id), args = 'id -> "progressForm") {
+        <div class="govuk-button-group">
+            @if(stalled) {
+                @govukButton(Button(name = Some("action"), value = Some("resume"), preventDoubleClick = Some(true), content = Text("Resume checking")))
+            }
+            @govukButton(Button(name = Some("action"), value = Some("cancel"), classes = "govuk-button--warning", preventDoubleClick = Some(true), content = Text("Cancel this bulk update")))
+        </div>
+    }
+}
+<script type="text/javascript">
+    document.getElementById('progressForm').addEventListener('submit', function(event) {
+        if (event.submitter && event.submitter.value === 'cancel' && !confirm('Cancel this bulk update? It cannot be resumed afterwards.')) {
+            event.preventDefault();
+        }
+    });
+</script>

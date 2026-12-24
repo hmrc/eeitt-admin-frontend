@@ -37,15 +37,25 @@ abstract class GformAdminFrontendController(
   def authorizedDelete = authAction("*", deleteAction)
   def authorizedDataAccess = authAction("envelope/*", adminAction)
 
+  // Read access, also retrieving whether the user would pass authorizedDataAccess, so pages can hide actions they cannot use
+  def authorizedReadWithDataAccessCheck =
+    frontendAuthComponents
+      .authorizedAction(
+        continueUrl = routes.AuthController.login,
+        predicate = permission("*", readAction),
+        retrieval = Retrieval.username ~ Retrieval.hasPredicate(permission("envelope/*", adminAction)),
+        onForbiddenError = Future.successful(Forbidden)
+      )
+
+  private def permission(location: String, action: IAAction): Predicate =
+    Predicate.Permission(Resource(ResourceType("eeitt-admin-frontend"), ResourceLocation(location)), action)
+
   private def authAction =
     (location: String, action: IAAction) =>
       frontendAuthComponents
         .authorizedAction(
           continueUrl = routes.AuthController.login,
-          predicate = Predicate.Permission(
-            Resource(ResourceType("eeitt-admin-frontend"), ResourceLocation(location)),
-            action
-          ),
+          predicate = permission(location, action),
           retrieval = Retrieval.username,
           onForbiddenError = Future.successful(Forbidden)
         )
